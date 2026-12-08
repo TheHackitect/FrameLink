@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Select Capture Region</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100vw; height: 100vh;
+      overflow: hidden; background: rgba(7, 10, 16, 0.42);
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      cursor: crosshair;
+    }
+    .hud-banner {
+      position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
+      background: rgba(11, 14, 20, 0.92); color: #E2E8F0;
+      border: 1px solid rgba(0, 229, 255, 0.45);
+      border-radius: 999px; padding: 10px 20px;
+      display: flex; align-items: center; gap: 16px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+      z-index: 20; font-size: 13px; cursor: default;
+    }
+    .hud-banner button {
+      background: rgba(255,255,255,0.08); color: #fff; border: 1px solid rgba(255,255,255,0.16);
+      border-radius: 999px; padding: 5px 12px; cursor: pointer; font-size: 12px;
+    }
+    .hud-banner button.primary {
+      background: #00E5FF; color: #081018; font-weight: 700; border-color: #00E5FF;
+    }
+    #selection {
+      position: fixed; display: none;
+      border: 2px solid #00E5FF;
+      box-shadow: 0 0 0 9999px rgba(7, 10, 16, 0.55), 0 0 24px rgba(0, 229, 255, 0.45);
+      background: transparent;
+      z-index: 10;
+    }
+    #dims {
+      position: absolute; bottom: -30px; left: 0;
+      background: #00E5FF; color: #081018; font-weight: 700;
+      font-size: 12px; padding: 3px 9px; border-radius: 6px;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <div class="hud-banner">
+    <span>Drag to select recording region &bull; <strong>ESC</strong> to cancel</span>
+    <button onclick="selectPreset(16/9)">16:9</button>
+    <button onclick="selectPreset(9/16)">9:16</button>
+    <button onclick="selectPreset(1)">1:1</button>
+    <button class="primary" id="confirmBtn" style="display:none" onclick="confirmSelection()">Confirm Region</button>
+    <button onclick="window.frameLinkAPI.cancelRegionSelection()">Cancel</button>
+  </div>
+
+  <div id="selection"><div id="dims">0 &times; 0</div></div>
+
+  <script>
+    const params = new URLSearchParams(location.search);
+    const screenW = Number(params.get('w')) || window.innerWidth;
+    const screenH = Number(params.get('h')) || window.innerHeight;
+    const selEl = document.getElementById('selection');
+    const dimsEl = document.getElementById('dims');
+    const confirmBtn = document.getElementById('confirmBtn');
+
+    let dragging = false;
+    let startX = 0, startY = 0;
+    let currentRect = null;
+
+    function renderRect(x, y, w, h) {
+      selEl.style.display = 'block';
+      selEl.style.left = x + 'px';
+      selEl.style.top = y + 'px';
+      selEl.style.width = w + 'px';
+      selEl.style.height = h + 'px';
+      dimsEl.textContent = `${Math.round(w)} × ${Math.round(h)}`;
+      currentRect = {
+        x: x / screenW,
+        y: y / screenH,
+        w: w / screenW,
+        h: h / screenH
+      };
+      confirmBtn.style.display = w > 24 && h > 24 ? 'inline-block' : 'none';
+    }
+
+    window.selectPreset = (ratio) => {
+      let w = screenW * 0.65;
+      let h = w / ratio;
+      if (h > screenH * 0.8) {
+        h = screenH * 0.8;
+        w = h * ratio;
+      }
+      renderRect((screenW - w) / 2, (screenH - h) / 2, w, h);
+    };
+
+    window.confirmSelection = () => {
+      if (currentRect) {
+        window.frameLinkAPI.completeRegionSelection(currentRect);
+      }
+    };
+
+    document.addEventListener('mousedown', (e) => {
+      if (e.target.closest('.hud-banner')) return;
+      dragging = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      renderRect(startX, startY, 1, 1);
+    });
+
+    document.addEventListener('mousemove', (e) => {
+      if (!dragging) return;
+      const x = Math.min(startX, e.clientX);
+      const y = Math.min(startY, e.clientY);
+      const w = Math.abs(e.clientX - startX);
+      const h = Math.abs(e.clientY - startY);
+      renderRect(x, y, w, h);
+    });
+
+    document.addEventListener('mouseup', () => {
+      if (!dragging) return;
+      dragging = false;
+      if (currentRect && currentRect.w > 0.05 && currentRect.h > 0.05) {
+        confirmSelection();
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') window.frameLinkAPI.cancelRegionSelection();
+      if (e.key === 'Enter') confirmSelection();
+    });
+  </script>
+</body>
+</html>

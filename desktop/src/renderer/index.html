@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>FrameLink Studio</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Custom Titlebar -->
+  <header class="titlebar">
+    <div class="titlebar-left">
+      <div class="brand">
+        <div class="brand-mark">FL</div>
+        <span>FrameLink Studio</span>
+      </div>
+      <span class="pill" id="wifiStatusPill">
+        <span class="dot"></span>
+        <span id="wifiStatusText">Phone Wi-Fi: Waiting</span>
+      </span>
+      <span class="pill" id="ffmpegBadge">FFmpeg: Checking...</span>
+    </div>
+
+    <div class="titlebar-center">
+      <span class="pill" id="hudTelemetry">0 FPS &bull; 0 drops</span>
+    </div>
+
+    <div class="titlebar-right">
+      <button class="btn cyan no-drag" id="openLibraryBtn">Recordings Library</button>
+      <button class="btn no-drag" id="openFolderBtn">Open Folder</button>
+      <button class="win-btn" id="minBtn" title="Minimize">&#x2013;</button>
+      <button class="win-btn" id="maxBtn" title="Maximize">&#x25A1;</button>
+      <button class="win-btn close" id="closeBtn" title="Close">&#x2715;</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- LEFT SIDEBAR: Capture Mode + Sources + Audio Mixer -->
+    <aside class="sidebar">
+      <div class="section-card">
+        <div class="section-header">
+          <span>Capture Target</span>
+          <button class="btn" id="refreshSourcesBtn" style="padding:3px 8px;font-size:11px;">Refresh</button>
+        </div>
+
+        <div class="seg-tabs" id="captureModeTabs">
+          <button class="seg-btn active" data-mode="screen">Display</button>
+          <button class="seg-btn" data-mode="window">Window</button>
+          <button class="seg-btn" data-mode="region">Region</button>
+          <button class="seg-btn" data-mode="camera_only">Phone</button>
+        </div>
+
+        <button class="btn cyan" id="pickRegionBtn" style="display:none;">Select Custom Screen Region</button>
+        <div class="source-list" id="sourceList"></div>
+      </div>
+
+      <div class="section-card">
+        <div class="section-header">
+          <span>Audio Studio Mixer</span>
+          <span style="font-size:10.5px;color:var(--cyan);">Live</span>
+        </div>
+
+        <!-- System Audio -->
+        <div class="audio-channel">
+          <div class="audio-top">
+            <span class="audio-label">System Audio</span>
+            <input type="checkbox" class="toggle" id="sysAudioToggle" checked />
+          </div>
+          <input type="range" id="sysAudioVol" min="0" max="1.5" step="0.02" value="0.85" />
+          <div class="vu-track"><div class="vu-fill" id="vuSys"></div></div>
+        </div>
+
+        <!-- Local Microphone -->
+        <div class="audio-channel">
+          <div class="audio-top">
+            <span class="audio-label">Microphone</span>
+            <input type="checkbox" class="toggle" id="micToggle" checked />
+          </div>
+          <select id="micSelect"></select>
+          <input type="range" id="micVol" min="0" max="1.5" step="0.02" value="0.9" />
+          <div class="vu-track"><div class="vu-fill" id="vuMic"></div></div>
+        </div>
+
+        <!-- Phone Wi-Fi Audio -->
+        <div class="audio-channel">
+          <div class="audio-top">
+            <span class="audio-label">Phone Wi-Fi Mic</span>
+            <input type="checkbox" class="toggle" id="phoneAudioToggle" checked />
+          </div>
+          <input type="range" id="phoneAudioVol" min="0" max="1.5" step="0.02" value="0.9" />
+          <div class="vu-track"><div class="vu-fill" id="vuPhone"></div></div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- CENTER STAGE: Interactive Canvas + Annotation Bar + Transport -->
+    <section class="stage-col">
+      <div class="stage-toolbar">
+        <div class="tool-group">
+          <button class="tool-btn active" data-tool="select" title="Move & Resize Overlays">Move / Resize</button>
+          <button class="tool-btn" data-tool="pen" title="Freehand Pen (F7)">Pen</button>
+          <button class="tool-btn" data-tool="arrow">Arrow</button>
+          <button class="tool-btn" data-tool="rect">Box</button>
+          <button class="tool-btn" data-tool="highlight">Marker</button>
+        </div>
+        <div class="tool-group">
+          <div class="color-dot active" data-color="#00E5FF" style="background:#00E5FF"></div>
+          <div class="color-dot" data-color="#FF3B5C" style="background:#FF3B5C"></div>
+          <div class="color-dot" data-color="#18E299" style="background:#18E299"></div>
+          <div class="color-dot" data-color="#FFB020" style="background:#FFB020"></div>
+          <div class="color-dot" data-color="#FFFFFF" style="background:#FFFFFF"></div>
+          <button class="tool-btn" id="undoDrawBtn">Undo</button>
+          <button class="tool-btn" id="clearDrawBtn">Clear</button>
+        </div>
+      </div>
+
+      <div class="canvas-wrap">
+        <canvas id="studioCanvas" width="1280" height="720"></canvas>
+        <div class="stage-hint">Drag overlays directly on canvas &bull; Drag corners to resize &bull; F9 Record &bull; F10 Pause &bull; F11 Snap</div>
+      </div>
+
+      <div class="transport-bar">
+        <div class="transport-left">
+          <button class="rec-btn" id="recBtn">
+            <span class="rec-dot"></span>
+            <span id="recBtnLabel">RECORD</span>
+          </button>
+          <button class="btn" id="pauseBtn" disabled>Pause</button>
+          <button class="btn" id="snapBtn" title="Take Snapshot (F11)">Snapshot</button>
+        </div>
+
+        <div class="transport-center">
+          <div class="timer" id="recTimer">00:00:00</div>
+          <span class="pill" id="autoStopBadge" style="display:none;">Auto-stop: 0m</span>
+        </div>
+
+        <div class="transport-right">
+          <select id="quickPresetSelect" style="width:150px;">
+            <option value="ultra_4k">Ultra 4K60</option>
+            <option value="studio_1080_60" selected>Studio 1080p60</option>
+            <option value="balanced_1080_30">Balanced 1080p30</option>
+            <option value="compact_720_30">Compact 720p30</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT INSPECTOR: Phone Cam | Overlays | Output -->
+    <aside class="inspector">
+      <div class="seg-tabs three" id="inspectorTabs">
+        <button class="seg-btn active" data-tab="phone">Phone Cam</button>
+        <button class="seg-btn" data-tab="overlays">Overlays</button>
+        <button class="seg-btn" data-tab="output">Output</button>
+      </div>
+
+      <!-- TAB 1: PHONE CAM & WI-FI -->
+      <div class="tab-pane active" id="tab-phone">
+        <div class="section-card">
+          <div class="section-header">
+            <span>Wi-Fi Phone Pairing</span>
+            <button class="btn" id="refreshQrBtn" style="padding:2px 8px;font-size:10.5px;">Refresh QR</button>
+          </div>
+          <div class="qr-box">
+            <img id="qrImg" alt="Scan with FrameLink Mobile" />
+            <span class="ip-tag" id="wifiAddrTag">Loading IP...</span>
+            <span style="font-size:11px;color:var(--text-muted);text-align:center;" id="phoneTelemetryText">
+              Open FrameLink Android app on same Wi-Fi &amp; scan QR
+            </span>
+          </div>
+          <div class="grid-2" id="remotePhoneActions" style="display:none;">
+            <button class="btn" id="flipPhoneLensBtn">Switch Lens</button>
+            <button class="btn" id="toggleTorchBtn">Toggle Torch</button>
+          </div>
+        </div>
+
+        <div class="section-card">
+          <div class="section-header">
+            <span>Camera Overlay</span>
+            <input type="checkbox" class="toggle" id="camEnabled" checked />
+          </div>
+
+          <div class="ctrl-row">
+            <span class="ctrl-label">Source</span>
+            <select id="camSourceSelect" style="width:155px;">
+              <option value="phone">Phone Wi-Fi Camera</option>
+              <option value="local">Local USB Webcam</option>
+            </select>
+          </div>
+
+          <div class="ctrl-row" id="localCamRow" style="display:none;">
+            <span class="ctrl-label">Webcam</span>
+            <select id="localCamSelect" style="width:155px;"></select>
+          </div>
+
+          <div class="ctrl-row">
+            <span class="ctrl-label">Shape</span>
+            <div class="grid-4" style="width:185px;" id="camShapeBtns">
+              <button class="btn" data-shape="circle" style="padding:4px;font-size:10.5px;">Circle</button>
+              <button class="btn cyan" data-shape="rounded" style="padding:4px;font-size:10.5px;">Round</button>
+              <button class="btn" data-shape="rect" style="padding:4px;font-size:10.5px;">Rect</button>
+              <button class="btn" data-shape="portrait" style="padding:4px;font-size:10.5px;">9:16</button>
+            </div>
+          </div>
+
+          <div>
+            <div class="ctrl-row"><span class="ctrl-label">Size</span><span id="camSizeVal">22%</span></div>
+            <input type="range" id="camSize" min="0.10" max="0.65" step="0.01" value="0.22" />
+          </div>
+
+          <div>
+            <div class="ctrl-row"><span class="ctrl-label">Zoom</span><span id="camZoomVal">1.0x</span></div>
+            <input type="range" id="camZoom" min="1" max="2.8" step="0.05" value="1" />
+          </div>
+
+          <div>
+            <div class="ctrl-row"><span class="ctrl-label">Opacity</span><span id="camOpacityVal">100%</span></div>
+            <input type="range" id="camOpacity" min="0.2" max="1" step="0.02" value="1" />
+          </div>
+
+          <div class="ctrl-row">
+            <span class="ctrl-label">Border</span>
+            <div style="display:flex;align-items:center;gap:6px;width:150px;">
+              <input type="range" id="camBorderWidth" min="0" max="12" step="1" value="3" />
+              <input type="color" id="camBorderColor" value="#00E5FF" />
+            </div>
+          </div>
+
+          <div class="ctrl-row">
+            <span class="ctrl-label">Mirror Horizontal</span>
+            <input type="checkbox" class="toggle" id="camMirror" checked />
+          </div>
+          <div class="ctrl-row">
+            <span class="ctrl-label">Drop Shadow</span>
+            <input type="checkbox" class="toggle" id="camShadow" checked />
+          </div>
+          <div class="ctrl-row">
+            <span class="ctrl-label">Chroma Key (Green Screen)</span>
+            <input type="checkbox" class="toggle" id="camChroma" />
+          </div>
+          <div class="ctrl-row" id="chromaControls" style="display:none;">
+            <input type="color" id="chromaColor" value="#00FF00" />
+            <input type="range" id="chromaTol" min="0.08" max="0.65" step="0.02" value="0.28" />
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: LOGO, TITLE & CURSOR OVERLAYS -->
+      <div class="tab-pane" id="tab-overlays">
+        <!-- Logo Overlay -->
+        <div class="section-card">
+          <div class="section-header">
+            <span>Logo / Watermark</span>
+            <input type="checkbox" class="toggle" id="logoEnabled" />
+          </div>
+          <div class="grid-2">
+            <button class="btn cyan" id="uploadLogoBtn">Upload Logo</button>
+            <button class="btn" id="useDefaultLogoBtn">Use Badge</button>
+            <input type="file" id="logoFileInput" accept="image/*" style="display:none;" />
+          </div>
+          <div class="grid-4">
+            <button class="btn" onclick="snapOverlay('logo', 0.02, 0.03)">TL</button>
+            <button class="btn" onclick="snapOverlay('logo', 0.85, 0.03)">TR</button>
+            <button class="btn" onclick="snapOverlay('logo', 0.02, 0.83)">BL</button>
+            <button class="btn" onclick="snapOverlay('logo', 0.85, 0.83)">BR</button>
+          </div>
+          <div>
+            <div class="ctrl-row"><span class="ctrl-label">Scale</span><span id="logoScaleVal">12%</span></div>
+            <input type="range" id="logoScale" min="0.04" max="0.35" step="0.01" value="0.12" />
+          </div>
+          <div>
+            <div class="ctrl-row"><span class="ctrl-label">Opacity</span><span id="logoOpacityVal">92%</span></div>
+            <input type="range" id="logoOpacity" min="0.15" max="1" step="0.02" value="0.92" />
+          </div>
+        </div>
+
+        <!-- Title / Lower-Third Overlay -->
+        <div class="section-card">
+          <div class="section-header">
+            <span>Title / Lower-Third</span>
+            <input type="checkbox" class="toggle" id="titleEnabled" />
+          </div>
+          <input type="text" id="titleText" value="LIVE STUDIO SESSION" placeholder="Main Title" />
+          <input type="text" id="subtitleText" value="Recorded with FrameLink" placeholder="Subtitle" />
+          <div class="ctrl-row">
+            <span class="ctrl-label">Style</span>
+            <select id="titleTemplate" style="width:165px;">
+              <option value="glass_pill">Modern Glass Pill</option>
+              <option value="broadcast_bar">Broadcast Lower-Third</option>
+              <option value="neon_badge">Neon Accent Tag</option>
+              <option value="minimal">Minimal Clean</option>
+            </select>
+          </div>
+          <div class="ctrl-row">
+            <span class="ctrl-label">Colors (Text / Accent)</span>
+            <div style="display:flex;gap:6px;">
+              <input type="color" id="titleTextColor" value="#FFFFFF" />
+              <input type="color" id="titleAccentColor" value="#00E5FF" />
+            </div>
+          </div>
+          <div>
+            <div class="ctrl-row"><span class="ctrl-label">Font Size</span><span id="titleFontVal">24px</span></div>
+            <input type="range" id="titleFontSize" min="14" max="48" step="1" value="24" />
+          </div>
+        </div>
+
+        <!-- Bandicam Cursor Effects -->
+        <div class="section-card">
+          <div class="section-header">
+            <span>Cursor &amp; Click Effects</span>
+          </div>
+          <div class="ctrl-row">
+            <span class="ctrl-label">Cursor Highlight Ring</span>
+            <input type="checkbox" class="toggle" id="cursorHighlight" checked />
+          </div>
+          <div class="ctrl-row">
+            <span class="ctrl-label">Mouse Click Ripple</span>
+            <input type="checkbox" class="toggle" id="cursorRipple" checked />
+          </div>
+          <div class="ctrl-row">
+            <span class="ctrl-label">Highlight Color</span>
+            <input type="color" id="cursorColor" value="#00E5FF" />
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: OUTPUT & QUALITY -->
+      <div class="tab-pane" id="tab-output">
+        <div class="section-card">
+          <div class="section-header"><span>Video &amp; Encoding</span></div>
+
+          <div class="ctrl-row">
+            <span class="ctrl-label">Preset</span>
+            <select id="outputPresetSelect" style="width:160px;">
+              <option value="ultra_4k">Ultra 4K60</option>
+              <option value="studio_1080_60" selected>Studio 1080p60</option>
+              <option value="balanced_1080_30">Balanced 1080p30</option>
+              <option value="compact_720_30">Compact 720p30</option>
+              <option value="custom">Custom</option>
+            </select>
+          </div>
+
+          <div class="ctrl-row">
+            <span class="ctrl-label">Format</span>
+            <select id="outputFormatSelect" style="width:160px;">
+              <option value="mp4">MP4 (H.264 + AAC)</option>
+              <option value="webm">WebM (VP9 + Opus)</option>
+              <option value="mkv">MKV (Matroska)</option>
+              <option value="gif">Animated GIF</option>
+            </select>
+          </div>
+
+          <div class="ctrl-row">
+            <span class="ctrl-label">Frame Rate</span>
+            <select id="fpsSelect" style="width:160px;">
+              <option value="24">24 FPS (Cinema)</option>
+              <option value="30">30 FPS (Standard)</option>
+              <option value="60" selected>60 FPS (Smooth)</option>
+            </select>
+          </div>
+
+          <div>
+            <div class="ctrl-row"><span class="ctrl-label">Bitrate</span><span id="bitrateVal">14 Mbps</span></div>
+            <input type="range" id="bitrateSlider" min="2" max="40" step="1" value="14" />
+          </div>
+
+          <div class="ctrl-row">
+            <span class="ctrl-label">Auto-Stop (min, 0=off)</span>
+            <input type="number" id="autoStopInput" min="0" max="480" value="0" style="width:85px;" />
+          </div>
+        </div>
+
+        <div class="section-card">
+          <div class="section-header"><span>Storage &amp; Hotkeys</span></div>
+          <div style="font-size:11px;color:var(--text-muted);word-break:break-all;" id="outputDirText">Videos/FrameLink</div>
+          <button class="btn" id="chooseFolderBtn">Change Output Folder</button>
+          <div style="font-size:11px;color:var(--text-muted);line-height:1.6;">
+            <strong>F9</strong> Start / Stop &bull; <strong>F10</strong> Pause / Resume<br/>
+            <strong>F11</strong> Snapshot &bull; <strong>F8</strong> Phone Cam &bull; <strong>F7</strong> Pen
+          </div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Recordings Library Modal -->
+  <div class="modal-backdrop" id="libraryModal">
+    <div style="display:flex;align-items:center;justify-content:space-between;">
+      <h2 style="font-size:18px;">Recordings &amp; Snapshots Library</h2>
+      <div style="display:flex;gap:8px;">
+        <button class="btn" id="refreshLibBtn">Refresh</button>
+        <button class="btn danger" id="closeLibBtn">Close</button>
+      </div>
+    </div>
+    <div class="media-grid" id="mediaGrid"></div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="compositor.js"></script>
+  <script src="audio-mixer.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

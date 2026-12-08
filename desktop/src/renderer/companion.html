@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>FrameLink Mobile Remote</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #090c12; color: #eef2f8;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      padding: 14px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .card {
+      background: #10151f; border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .btn {
+      padding: 10px 14px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.12);
+      background: #1a2233; color: #fff; font-weight: 600; font-size: 13px; cursor: pointer;
+    }
+    .btn.rec { background: #ff3b5c; border-color: #ff3b5c; }
+    .btn.cyan { background: rgba(0,229,255,0.16); color: #00e5ff; border-color: rgba(0,229,255,0.45); }
+    .touchpad {
+      position: relative; width: 100%; aspect-ratio: 16/9;
+      background: #06090f; border: 1px solid rgba(0,229,255,0.35);
+      border-radius: 12px; overflow: hidden; touch-action: none;
+    }
+    .touchpad img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+    .cam-box {
+      position: absolute; border: 2px solid #00e5ff; background: rgba(0,229,255,0.16);
+      border-radius: 8px; pointer-events: none;
+    }
+    input[type="range"], input[type="text"] { width: 100%; }
+    input[type="text"] {
+      background: #0b0f17; border: 1px solid rgba(255,255,255,0.12);
+      color: #fff; padding: 8px 10px; border-radius: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="row">
+      <strong>FrameLink Web Remote</strong>
+      <span id="connStatus" style="font-size:12px;color:#00e5ff;">Connecting...</span>
+    </div>
+    <div class="row">
+      <button class="btn rec" style="flex:1" id="recBtn">Record / Stop</button>
+      <button class="btn" id="pauseBtn">Pause</button>
+      <button class="btn cyan" id="snapBtn">Snap</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <strong style="font-size:13px;">Interactive Camera Stage (Drag to Position)</strong>
+    <div class="touchpad" id="touchpad">
+      <img id="desktopPreview" alt="" />
+      <div class="cam-box" id="camBox"></div>
+    </div>
+    <label style="font-size:12px;">Camera Size</label>
+    <input type="range" id="sizeRange" min="0.10" max="0.60" step="0.01" value="0.22" />
+    <div class="row">
+      <button class="btn" id="toggleCamBtn">Camera On/Off</button>
+      <button class="btn" id="toggleLogoBtn">Logo On/Off</button>
+      <button class="btn" id="toggleTitleBtn">Title On/Off</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <strong style="font-size:13px;">Title Text</strong>
+    <input type="text" id="titleInput" placeholder="Enter live title..." />
+  </div>
+
+  <script src="/shared/protocol.js"></script>
+  <script>
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${location.host}`);
+    ws.binaryType = 'arraybuffer';
+    let state = window.FrameLinkProtocol.createDefaultState();
+
+    ws.onopen = () => {
+      document.getElementById('connStatus').textContent = 'Connected';
+      ws.send(JSON.stringify({ type: 'register_phone', deviceName: 'Mobile Web Remote' }));
+    };
+
+    ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        const pkt = window.FrameLinkProtocol.decodeBinaryPacket(new Uint8Array(ev.data));
+        if (pkt.type === window.FrameLinkProtocol.BIN_DESKTOP_PREVIEW) {
+          const url = URL.createObjectURL(new Blob([pkt.payload], { type: 'image/jpeg' }));
+          const img = document.getElementById('desktopPreview');
+          if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
+          img.src = url;
+          img.dataset.url = url;
+        }
+        return;
+      }
+      const msg = JSON.parse(ev.data);
+      if (msg.state) {
+        state = msg.state;
+        syncUI();
+      }
+    };
+
+    function syncUI() {
+      const box = document.getElementById('camBox');
+      box.style.left = (state.camera.x * 100) + '%';
+      box.style.top = (state.camera.y * 100) + '%';
+      box.style.width = (state.camera.w * 100) + '%';
+      box.style.height = (state.camera.h * 100) + '%';
+      document.getElementById('sizeRange').value = state.camera.w;
+      document.getElementById('titleInput').value = state.title.text;
+    }
+
+    function sendPatch(patch) {
+      ws.send(JSON.stringify({ type: 'state_patch', patch }));
+    }
+
+    document.getElementById('recBtn').onclick = () => ws.send(JSON.stringify({ type: 'command', command: 'toggle_record' }));
+    document.getElementById('pauseBtn').onclick = () => ws.send(JSON.stringify({ type: 'command', command: 'toggle_pause' }));
+    document.getElementById('snapBtn').onclick = () => ws.send(JSON.stringify({ type: 'command', command: 'snapshot' }));
+    document.getElementById('toggleCamBtn').onclick = () => sendPatch({ camera: { enabled: !state.camera.enabled } });
+    document.getElementById('toggleLogoBtn').onclick = () => sendPatch({ logo: { enabled: !state.logo.enabled } });
+    document.getElementById('toggleTitleBtn').onclick = () => sendPatch({ title: { enabled: !state.title.enabled } });
+    document.getElementById('sizeRange').oninput = (e) => {
+      const s = Number(e.target.value);
+      sendPatch({ camera: { w: s, h: s * 1.25 } });
+    };
+    document.getElementById('titleInput').oninput = (e) => sendPatch({ title: { text: e.target.value } });
+
+    const pad = document.getElementById('touchpad');
+    let dragging = false;
+    pad.addEventListener('pointerdown', (e) => { dragging = true; moveFromEvent(e); });
+    pad.addEventListener('pointermove', (e) => { if (dragging) moveFromEvent(e); });
+    window.addEventListener('pointerup', () => { dragging = false; });
+
+    function moveFromEvent(e) {
+      const r = pad.getBoundingClientRect();
+      const nx = Math.max(0, Math.min(1 - state.camera.w, (e.clientX - r.left) / r.width - state.camera.w / 2));
+      const ny = Math.max(0, Math.min(1 - state.camera.h, (e.clientY - r.top) / r.height - state.camera.h / 2));
+      ws.send(JSON.stringify({ type: 'overlay_move', target: 'camera', x: nx, y: ny }));
+    }
+  </script>
+</body>
+</html>

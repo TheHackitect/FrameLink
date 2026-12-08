@@ -1,0 +1,63 @@
+name: Build & Release FrameLink
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build-desktop:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install dependencies
+        working-directory: desktop
+        run: npm install
+      - name: Run protocol & server tests
+        working-directory: desktop
+        run: npm test
+      - name: Build Linux
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: desktop
+        run: npx electron-builder --linux AppImage deb --x64 --publish never
+      - name: Build Windows
+        if: matrix.os == 'windows-latest'
+        working-directory: desktop
+        run: npx electron-builder --win nsis portable --x64 --publish never
+      - name: Build macOS
+        if: matrix.os == 'macos-latest'
+        working-directory: desktop
+        run: npx electron-builder --mac dmg --universal --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          path: |
+            desktop/release/*.exe
+            desktop/release/*.AppImage
+            desktop/release/*.deb
+            desktop/release/*.dmg
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Run Android Unit Tests & Build APK
+        working-directory: mobile-android
+        run: |
+          gradle test
+          gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: mobile-android/app/build/outputs/apk/debug/*.apk

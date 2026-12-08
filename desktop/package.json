@@ -1,0 +1,67 @@
+{
+  "name": "framelink-studio",
+  "version": "1.0.0",
+  "description": "FrameLink Studio — Efficient cross-platform screen recorder with interactive Wi-Fi phone camera overlay, logo/title overlays, live drawing, and audio mixer.",
+  "main": "src/main/index.js",
+  "author": "TheHackitect",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "test": "node ../tests/run-all.js",
+    "build:linux": "electron-builder --linux AppImage deb --x64",
+    "build:win": "electron-builder --win nsis portable --x64",
+    "build:mac": "electron-builder --mac dmg --universal"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.thehackitect.framelink",
+    "productName": "FrameLink Studio",
+    "artifactName": "FrameLink-Studio-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../shared",
+        "to": "shared"
+      }
+    ],
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ],
+      "icon": "assets/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    },
+    "linux": {
+      "target": [
+        { "target": "AppImage", "arch": ["x64"] },
+        { "target": "deb", "arch": ["x64"] }
+      ],
+      "category": "AudioVideo",
+      "icon": "assets/icon.png"
+    },
+    "mac": {
+      "target": ["dmg"],
+      "category": "public.app-category.video"
+    }
+  }
+}
