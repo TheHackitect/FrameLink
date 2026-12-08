@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "description": "FrameLink Studio — Efficient cross-platform screen recorder with interactive Wi-Fi phone camera overlay, logo/title overlays, live drawing, and audio mixer.",
   "main": "src/main/index.js",
-  "author": "TheHackitect",
+  "homepage": "https://github.com/TheHackitect/FrameLink",
+  "author": "TheHackitect <TheHackitect@users.noreply.github.com>",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
