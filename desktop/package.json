@@ -48,9 +48,13 @@
       "icon": "assets/icon.png"
     },
     "nsis": {
+      "artifactName": "FrameLink-Studio-${version}-win-${arch}-Setup.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true
+    },
+    "portable": {
+      "artifactName": "FrameLink-Studio-${version}-win-${arch}-Portable.${ext}"
     },
     "linux": {
       "target": [
