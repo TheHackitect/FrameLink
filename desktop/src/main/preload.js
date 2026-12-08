@@ -14,8 +14,9 @@ contextBridge.exposeInMainWorld('frameLinkAPI', {
   toggleMaximize: () => ipcRenderer.invoke('win:maximize'),
   close: () => ipcRenderer.invoke('win:close'),
 
-  // Capture sources & region picker
+  // Capture sources, region picker & displays
   listCaptureSources: () => ipcRenderer.invoke('capture:list-sources'),
+  listDisplays: () => ipcRenderer.invoke('capture:list-displays'),
   openRegionPicker: (displayId) => ipcRenderer.invoke('capture:open-region-picker', displayId),
   completeRegionSelection: (region) => ipcRenderer.send('region-picker:confirm', region),
   cancelRegionSelection: () => ipcRenderer.send('region-picker:cancel'),
@@ -27,6 +28,18 @@ contextBridge.exposeInMainWorld('frameLinkAPI', {
   setPreferredIp: (ip) => ipcRenderer.invoke('wifi:set-ip', ip),
   sendPhoneCommand: (command, payload) => ipcRenderer.invoke('wifi:phone-command', command, payload),
   sendDesktopPreviewFrame: (uint8Array) => ipcRenderer.send('wifi:desktop-preview', uint8Array),
+  sendDesktopAudioChunk: (uint8Array) => ipcRenderer.send('wifi:desktop-audio', uint8Array),
+
+  // Live RTMP Streaming
+  startLiveStream: (options) => ipcRenderer.invoke('stream:start', options),
+  sendStreamChunk: (arrayBuffer) => ipcRenderer.send('stream:chunk', arrayBuffer),
+  stopLiveStream: () => ipcRenderer.invoke('stream:stop'),
+
+  // Projector & Video Conferencing
+  openProjector: (displayId) => ipcRenderer.invoke('projector:open', displayId),
+  closeProjector: () => ipcRenderer.invoke('projector:close'),
+  sendProjectorFrame: (uint8Array) => ipcRenderer.send('projector:frame', uint8Array),
+  openConferenceWindow: (roomId) => ipcRenderer.invoke('conference:open', roomId),
 
   // Recording & Media Library
   chooseOutputFolder: () => ipcRenderer.invoke('media:choose-folder'),
@@ -49,6 +62,11 @@ contextBridge.exposeInMainWorld('frameLinkAPI', {
     ipcRenderer.on('wifi:phone-video', handler);
     return () => ipcRenderer.removeListener('wifi:phone-video', handler);
   },
+  onPhoneScreenFrame: (cb) => {
+    const handler = (_, buffer, ts) => cb(buffer, ts);
+    ipcRenderer.on('wifi:phone-screen', handler);
+    return () => ipcRenderer.removeListener('wifi:phone-screen', handler);
+  },
   onPhoneAudioChunk: (cb) => {
     const handler = (_, buffer, ts) => cb(buffer, ts);
     ipcRenderer.on('wifi:phone-audio', handler);
@@ -68,5 +86,15 @@ contextBridge.exposeInMainWorld('frameLinkAPI', {
     const handler = (_, region) => cb(region);
     ipcRenderer.on('capture:region-selected', handler);
     return () => ipcRenderer.removeListener('capture:region-selected', handler);
+  },
+  onProjectorFrame: (cb) => {
+    const handler = (_, uint8) => cb(uint8);
+    ipcRenderer.on('projector:render-frame', handler);
+    return () => ipcRenderer.removeListener('projector:render-frame', handler);
+  },
+  onStreamStatus: (cb) => {
+    const handler = (_, info) => cb(info);
+    ipcRenderer.on('stream:status', handler);
+    return () => ipcRenderer.removeListener('stream:status', handler);
   }
 });

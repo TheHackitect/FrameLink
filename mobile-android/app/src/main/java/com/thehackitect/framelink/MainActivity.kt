@@ -2,24 +2,35 @@ package com.thehackitect.framelink
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.DownloadManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.ImageFormat
 import android.graphics.Matrix
-import android.graphics.Rect
-import android.graphics.YuvImage
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.util.Size
 import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.SeekBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.camera.core.*
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
@@ -41,14 +52,15 @@ class MainActivity : AppCompatActivity(), WifiClientManager.Listener {
     private var torchOn = false
     private var lastFrameSentMs = 0L
 
-    private var camNormX = 0.74f
-    private var camNormY = 0.66f
-    private var camNormW = 0.22f
-    private var camNormH = 0.28f
+    private var camNormX = 0.72f
+    private var camNormY = 0.62f
+    private var camNormW = 0.24f
+    private var camNormH = 0.30f
     private var camEnabled = true
     private var logoEnabled = false
     private var titleEnabled = false
     private var recordingStatus = "idle"
+    private var currentRoomId = "tsl-studio"
 
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -93,6 +105,25 @@ class MainActivity : AppCompatActivity(), WifiClientManager.Listener {
         }
     }
 
+    private val screenCastLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == RESULT_OK && res.data != null) {
+            ScreenCastService.onFrameCallback = { jpeg ->
+                wifiClient.sendScreenFrame(jpeg)
+            }
+            val svc = Intent(this, ScreenCastService::class.java)
+                .putExtra(ScreenCastService.EXTRA_RESULT_CODE, res.resultCode)
+                .putExtra(ScreenCastService.EXTRA_DATA, res.data)
+            ContextCompat.startForegroundService(this, svc)
+            binding.btnCastScreen.text = "Stop Cast"
+            wifiClient.sendStatePatch(
+                JSONObject().put("recording", JSONObject().put("captureMode", "phone_screen"))
+            )
+            wifiClient.sendTelemetry(if (useFrontCamera) "front" else "back", 0, torchOn, true)
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -122,6 +153,7 @@ class MainActivity : AppCompatActivity(), WifiClientManager.Listener {
         }
 
         binding.btnDisconnect.setOnClickListener {
+            stopScreenCast()
             stopCameraAndAudio()
             wifiClient.disconnect()
         }
@@ -129,19 +161,40 @@ class MainActivity : AppCompatActivity(), WifiClientManager.Listener {
         binding.btnRecord.setOnClickListener { wifiClient.sendCommand("toggle_record") }
         binding.btnPause.setOnClickListener { wifiClient.sendCommand("toggle_pause") }
         binding.btnSnapshot.setOnClickListener { wifiClient.sendCommand("snapshot") }
+        binding.btnProjector.setOnClickListener { wifiClient.sendCommand("toggle_projector") }
+
+        binding.btnCastScreen.setOnClickListener {
+            if (ScreenCastService.isCasting) {
+                stopScreenCast()
+            } else {
+                val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                screenCastLauncher.launch(mgr.createScreenCaptureIntent())
+            }
+        }
+
+        binding.btnConference.setOnClickListener {
+            if (wifiClient.connectedIp.isNotBlank()) {
+                val url = "http://${wifiClient.connectedIp}:${wifiClient.connectedPort}/room?id=${Uri.encode(currentRoomId)}"
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+        }
+
+        binding.btnRefreshMedia.setOnClickListener {
+            wifiClient.fetchMediaList()
+        }
 
         binding.btnFlipLens.setOnClickListener {
             useFrontCamera = !useFrontCamera
             torchOn = false
             bindCamera()
-            wifiClient.sendTelemetry(if (useFrontCamera) "front" else "back", 0, torchOn)
+            wifiClient.sendTelemetry(if (useFrontCamera) "front" else "back", 0, torchOn, ScreenCastService.isCasting)
         }
 
         binding.btnTorch.setOnClickListener {
             if (!useFrontCamera) {
                 torchOn = !torchOn
                 boundCamera?.cameraControl?.enableTorch(torchOn)
-                wifiClient.sendTelemetry("back", 0, torchOn)
+                wifiClient.sendTelemetry("back", 0, torchOn, ScreenCastService.isCasting)
             } else {
                 Toast.makeText(this, "Switch to back lens for torch", Toast.LENGTH_SHORT).show()
             }
@@ -152,7 +205,6 @@ class MainActivity : AppCompatActivity(), WifiClientManager.Listener {
             binding.btnPhoneMicMute.text = if (audioStreamer.isMuted) "Mic: OFF" else "Mic: ON"
         }
 
-        // Interactive Touchpad Drag -> moves Desktop Camera Overlay
         binding.stageTouchpad.setOnTouchListener { v, ev ->
             if (ev.action == MotionEvent.ACTION_DOWN || ev.action == MotionEvent.ACTION_MOVE) {
                 val nx = FrameLinkProtocol.clampNormalized(ev.x / v.width - camNormW / 2f, 0f, 1f - camNormW)
@@ -215,6 +267,15 @@ class MainActivity : AppCompatActivity(), WifiClientManager.Listener {
         wifiClient.discoverLanHosts()
     }
 
+    private fun stopScreenCast() {
+        if (ScreenCastService.isCasting) {
+            stopService(Intent(this, ScreenCastService::class.java))
+            ScreenCastService.onFrameCallback = null
+            binding.btnCastScreen.text = "Cast Screen"
+            wifiClient.sendTelemetry(if (useFrontCamera) "front" else "back", 0, torchOn, false)
+        }
+    }
+
     private fun sendShape(shape: String) {
         wifiClient.sendStatePatch(JSONObject().put("camera", JSONObject().put("shape", shape)))
     }
@@ -231,7 +292,11 @@ class MainActivity : AppCompatActivity(), WifiClientManager.Listener {
     }
 
     private fun requestPermissions() {
-        permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+        val perms = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        permLauncher.launch(perms.toTypedArray())
     }
 
     private fun startCameraAndAudio() {
@@ -252,16 +317,24 @@ class MainActivity : AppCompatActivity(), WifiClientManager.Listener {
                 it.surfaceProvider = binding.cameraPreview.surfaceProvider
             }
 
+            // Use HD 1280x720 ResolutionSelector + CameraX stride-safe toBitmap() to avoid pixelation/zoom artifacts
+            val resSelector = ResolutionSelector.Builder()
+                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                .setResolutionStrategy(
+                    ResolutionStrategy(Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
+                )
+                .build()
+
             val analysis = ImageAnalysis.Builder()
-                .setTargetResolution(Size(640, 480))
+                .setResolutionSelector(resSelector)
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .build()
 
             analysis.setAnalyzer(camExecutor) { image ->
                 val now = System.currentTimeMillis()
-                if (wifiClient.isConnected && now - lastFrameSentMs >= 32) {
+                if (wifiClient.isConnected && now - lastFrameSentMs >= 33) {
                     lastFrameSentMs = now
-                    val jpeg = yuvToJpeg(image, 72)
+                    val jpeg = imageProxyToCrispJpeg(image, 84)
                     if (jpeg != null) {
                         wifiClient.sendVideoFrame(jpeg)
                     }
@@ -282,34 +355,35 @@ class MainActivity : AppCompatActivity(), WifiClientManager.Listener {
         audioStreamer.stop()
     }
 
-    private fun yuvToJpeg(image: ImageProxy, quality: Int): ByteArray? {
+    private fun imageProxyToCrispJpeg(image: ImageProxy, quality: Int): ByteArray? {
         return try {
-            val yBuffer = image.planes[0].buffer
-            val uBuffer = image.planes[1].buffer
-            val vBuffer = image.planes[2].buffer
-            val ySize = yBuffer.remaining()
-            val uSize = uBuffer.remaining()
-            val vSize = vBuffer.remaining()
-            val nv21 = ByteArray(ySize + uSize + vSize)
-            yBuffer.get(nv21, 0, ySize)
-            vBuffer.get(nv21, ySize, vSize)
-            uBuffer.get(nv21, ySize + vSize, uSize)
-
-            val yuvImage = YuvImage(nv21, ImageFormat.NV21, image.width, image.height, null)
-            val out = ByteArrayOutputStream()
-            yuvImage.compressToJpeg(Rect(0, 0, image.width, image.height), quality, out)
-            val rawJpeg = out.toByteArray()
-
+            val rawBmp = image.toBitmap()
             val rot = image.imageInfo.rotationDegrees
-            if (rot == 0) return rawJpeg
-            val bmp = BitmapFactory.decodeByteArray(rawJpeg, 0, rawJpeg.size)
-            val matrix = Matrix().apply { postRotate(rot.toFloat()) }
-            val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
-            val rotOut = ByteArrayOutputStream()
-            rotated.compress(Bitmap.CompressFormat.JPEG, quality, rotOut)
-            bmp.recycle()
-            rotated.recycle()
-            rotOut.toByteArray()
+            val oriented = if (rot != 0) {
+                val m = Matrix().apply { postRotate(rot.toFloat()) }
+                val r = Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, m, true)
+                rawBmp.recycle()
+                r
+            } else {
+                rawBmp
+            }
+
+            val maxDim = 960
+            val finalBmp = if (oriented.width > maxDim || oriented.height > maxDim) {
+                val scale = maxDim.toFloat() / maxOf(oriented.width, oriented.height)
+                val sw = (oriented.width * scale).toInt().coerceAtLeast(16)
+                val sh = (oriented.height * scale).toInt().coerceAtLeast(16)
+                val scaled = Bitmap.createScaledBitmap(oriented, sw, sh, true)
+                oriented.recycle()
+                scaled
+            } else {
+                oriented
+            }
+
+            val out = ByteArrayOutputStream()
+            finalBmp.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            finalBmp.recycle()
+            out.toByteArray()
         } catch (_: Exception) {
             null
         }
@@ -327,9 +401,22 @@ class MainActivity : AppCompatActivity(), WifiClientManager.Listener {
         binding.camOverlayIndicator.layoutParams = lp
     }
 
+    private fun downloadMediaToPhone(item: RemoteMediaItem) {
+        if (wifiClient.connectedIp.isBlank()) return
+        val url = "http://${wifiClient.connectedIp}:${wifiClient.connectedPort}${item.downloadPath}"
+        val req = DownloadManager.Request(Uri.parse(url))
+            .setTitle(item.name)
+            .setDescription("Downloading from FrameLink Desktop")
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "FrameLink/${item.name}")
+        val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        dm.enqueue(req)
+        Toast.makeText(this, "Downloading ${item.name} to Downloads/FrameLink", Toast.LENGTH_SHORT).show()
+    }
+
     // --- WifiClientManager.Listener ---
-    override fun onConnected(hostName: String) {
-        binding.tvConnectionStatus.text = "Connected: $hostName"
+    override fun onConnected(hostName: String, ip: String, port: Int) {
+        binding.tvConnectionStatus.text = "Connected: $hostName ($ip)"
         binding.connectContainer.visibility = View.GONE
         binding.studioContainer.visibility = View.VISIBLE
         binding.btnDisconnect.visibility = View.VISIBLE
@@ -341,6 +428,7 @@ class MainActivity : AppCompatActivity(), WifiClientManager.Listener {
         binding.connectContainer.visibility = View.VISIBLE
         binding.studioContainer.visibility = View.GONE
         binding.btnDisconnect.visibility = View.GONE
+        stopScreenCast()
         stopCameraAndAudio()
     }
 
@@ -368,11 +456,55 @@ class MainActivity : AppCompatActivity(), WifiClientManager.Listener {
             binding.btnRecord.text = if (recordingStatus == "idle") "RECORD" else "STOP"
             binding.btnPause.text = if (recordingStatus == "paused") "Resume" else "Pause"
         }
+        stateJson.optJSONObject("conference")?.let { conf ->
+            currentRoomId = conf.optString("roomId", "tsl-studio")
+        }
     }
 
     override fun onDesktopPreview(jpegBytes: ByteArray) {
         val bmp = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size) ?: return
         binding.ivDesktopPreview.setImageBitmap(bmp)
+    }
+
+    override fun onDesktopAudio(pcm16Bytes: ByteArray) {
+        audioStreamer.playDesktopAudio(pcm16Bytes)
+    }
+
+    override fun onMediaUpdated(items: List<RemoteMediaItem>) {
+        binding.mediaListContainer.removeAllViews()
+        if (items.isEmpty()) {
+            val empty = TextView(this).apply {
+                text = "No recordings on PC yet. Start recording above!"
+                setTextColor(ContextCompat.getColor(context, R.color.text_muted))
+                textSize = 12f
+            }
+            binding.mediaListContainer.addView(empty)
+            return
+        }
+        for (item in items.take(15)) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, 8, 0, 8)
+                gravity = android.view.Gravity.CENTER_VERTICAL
+            }
+            val mb = String.format("%.1f MB", item.sizeBytes / (1024.0 * 1024.0))
+            val label = TextView(this).apply {
+                text = "${item.name} ($mb)"
+                setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+                textSize = 12f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val dlBtn = MaterialButton(this).apply {
+                text = "Download"
+                textSize = 11f
+                setTextColor(0xFF071018.toInt())
+                setBackgroundColor(ContextCompat.getColor(context, R.color.cyan))
+                setOnClickListener { downloadMediaToPhone(item) }
+            }
+            row.addView(label)
+            row.addView(dlBtn)
+            binding.mediaListContainer.addView(row)
+        }
     }
 
     override fun onPhoneCommand(command: String, payload: JSONObject?) {
@@ -383,14 +515,19 @@ class MainActivity : AppCompatActivity(), WifiClientManager.Listener {
     }
 
     override fun onLatencyMeasured(latencyMs: Long) {
-        wifiClient.sendTelemetry(if (useFrontCamera) "front" else "back", latencyMs, torchOn)
+        wifiClient.sendTelemetry(
+            if (useFrontCamera) "front" else "back",
+            latencyMs,
+            torchOn,
+            ScreenCastService.isCasting
+        )
     }
 
     override fun onHostsDiscovered(hosts: List<DiscoveredHost>) {
         binding.discoveredList.removeAllViews()
         if (hosts.isEmpty()) {
             binding.tvNoHosts.visibility = View.VISIBLE
-            binding.tvNoHosts.text = "No FrameLink desktop found yet. Ensure same Wi-Fi or scan QR."
+            binding.tvNoHosts.text = "No FrameLink desktop found yet. Ensure same Wi-Fi/hotspot or scan QR."
             return
         }
         binding.tvNoHosts.visibility = View.GONE
@@ -398,7 +535,7 @@ class MainActivity : AppCompatActivity(), WifiClientManager.Listener {
             val btn = MaterialButton(this).apply {
                 text = "${h.host} (${h.ip}:${h.port})"
                 setTextColor(ContextCompat.getColor(context, R.color.cyan))
-                setBackgroundColor(0xFF1E293B.toInt())
+                setBackgroundColor(ContextCompat.getColor(context, R.color.btn_surface))
                 setOnClickListener { connectToHost(h.ip, h.port) }
             }
             binding.discoveredList.addView(btn)
@@ -407,6 +544,7 @@ class MainActivity : AppCompatActivity(), WifiClientManager.Listener {
 
     override fun onDestroy() {
         super.onDestroy()
+        stopScreenCast()
         stopCameraAndAudio()
         wifiClient.disconnect()
         camExecutor.shutdown()

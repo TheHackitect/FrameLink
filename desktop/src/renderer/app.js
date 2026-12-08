@@ -9,6 +9,7 @@
   let screenStream = null;
   let micStream = null;
   let localCamStream = null;
+  let wifiInfo = null;
 
   const screenVideo = document.createElement('video');
   screenVideo.muted = true;
@@ -22,18 +23,26 @@
   const compositor = new StudioCompositor(canvas, () => state);
   const mixer = new StudioAudioMixer();
 
-  // Recording state
+  // Recording & Streaming state
   let mediaRecorder = null;
   let recordedChunks = [];
+  let streamRecorder = null;
   let recTimerInterval = null;
   let recStartTime = 0;
   let recAccumulatedMs = 0;
 
-  // Interactive Stage state
   let activeTool = 'select';
   let drawColor = '#00E5FF';
   let dragCtx = null;
   let activeDisplayBounds = null;
+
+  const STREAM_RTMP_PRESETS = {
+    youtube: 'rtmp://a.rtmp.youtube.com/live2',
+    twitch: 'rtmp://live.twitch.tv/app',
+    facebook: 'rtmps://live-api-s.facebook.com:443/rtmp',
+    kick: 'rtmps://fa723fc1b171.global-contribute.live-video.net/app',
+    custom: ''
+  };
 
   function showToast(msg, ms = 2600) {
     const el = document.getElementById('toast');
@@ -57,6 +66,7 @@
     try {
       const initial = await api.getInitialData();
       state = initial.state;
+      wifiInfo = initial.wifi;
       updateWifiUI(initial.wifi);
       document.getElementById('outputDirText').textContent = initial.outputDir;
 
@@ -71,12 +81,19 @@
       compositor.setScreenVideo(screenVideo);
       compositor.setLocalCamVideo(localCamVideo);
       compositor.onPreviewFrame = (uint8) => api.sendDesktopPreviewFrame(uint8);
+      compositor.onProjectorFrame = (uint8) => api.sendProjectorFrame(uint8);
       compositor.start();
+
+      mixer.onDesktopPcm16 = (uint8) => {
+        if (state.phone?.desktopAudioToPhone) {
+          api.sendDesktopAudioChunk(uint8);
+        }
+      };
 
       renderStateToUI();
 
-      // Run hardware capture & device enumeration without blocking UI controls
       refreshSources().catch(() => {});
+      refreshDisplays().catch(() => {});
       populateMediaDevices().catch(() => {});
       attachMic(state.audio.micDeviceId).catch(() => {});
 
@@ -96,8 +113,10 @@
 
   function updateWifiUI(wifi) {
     if (!wifi) return;
+    wifiInfo = wifi;
     document.getElementById('qrImg').src = wifi.qrDataUrl;
     document.getElementById('wifiAddrTag').textContent = `${wifi.ip}:${wifi.port}`;
+    document.getElementById('confUrlText').textContent = wifi.conferenceUrl || '';
     const ipSel = document.getElementById('ipSelect');
     if (wifi.interfaces && wifi.interfaces.length > 1) {
       ipSel.style.display = 'block';
@@ -110,6 +129,16 @@
     } else {
       ipSel.style.display = 'none';
     }
+  }
+
+  async function refreshDisplays() {
+    const displays = await api.listDisplays();
+    const sel = document.getElementById('projectorDisplaySelect');
+    sel.innerHTML = displays
+      .map((d) => `<option value="${d.id}">${escapeHtml(d.label)}${d.primary ? ' [Primary]' : ''}</option>`)
+      .join('');
+    const secondary = displays.find((d) => !d.primary);
+    if (secondary) sel.value = secondary.id;
   }
 
   async function refreshSources() {
@@ -129,6 +158,11 @@
     if (mode === 'camera_only') {
       listEl.innerHTML =
         '<div style="color:var(--text-muted);font-size:12px;padding:8px;">Phone Camera / Webcam full-stage studio mode active.</div>';
+      return;
+    }
+    if (mode === 'phone_screen') {
+      listEl.innerHTML =
+        '<div style="color:var(--cyan);font-size:12px;padding:8px;">Phone Screen Cast mode: tap "Cast Screen" on FrameLink Mobile to project your phone screen here.</div>';
       return;
     }
 
@@ -153,12 +187,7 @@
 
   async function selectCaptureSource(src) {
     activeDisplayBounds = src.bounds || null;
-    await patchState({
-      recording: {
-        sourceId: src.id,
-        sourceName: src.name
-      }
-    });
+    await patchState({ recording: { sourceId: src.id, sourceName: src.name } });
     await startScreenStream(src.id);
     renderSourceList();
   }
@@ -170,31 +199,13 @@
     }
     try {
       screenStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          mandatory: {
-            chromeMediaSource: 'desktop',
-            chromeMediaSourceId: sourceId
-          }
-        },
-        video: {
-          mandatory: {
-            chromeMediaSource: 'desktop',
-            chromeMediaSourceId: sourceId,
-            maxFrameRate: 60
-          }
-        }
+        audio: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId } },
+        video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId, maxFrameRate: 60 } }
       });
     } catch (_) {
-      // Fallback without desktop loopback audio (e.g. window/Linux without loopback)
       screenStream = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: {
-          mandatory: {
-            chromeMediaSource: 'desktop',
-            chromeMediaSourceId: sourceId,
-            maxFrameRate: 60
-          }
-        }
+        video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId, maxFrameRate: 60 } }
       });
     }
     screenVideo.srcObject = screenStream;
@@ -207,14 +218,10 @@
       const devs = await navigator.mediaDevices.enumerateDevices();
       const mics = devs.filter((d) => d.kind === 'audioinput');
       const cams = devs.filter((d) => d.kind === 'videoinput');
-
-      const micSel = document.getElementById('micSelect');
-      micSel.innerHTML = mics
+      document.getElementById('micSelect').innerHTML = mics
         .map((m, i) => `<option value="${m.deviceId}">${escapeHtml(m.label || `Mic ${i + 1}`)}</option>`)
         .join('');
-
-      const camSel = document.getElementById('localCamSelect');
-      camSel.innerHTML = cams
+      document.getElementById('localCamSelect').innerHTML = cams
         .map((c, i) => `<option value="${c.deviceId}">${escapeHtml(c.label || `Camera ${i + 1}`)}</option>`)
         .join('');
     } catch (_) {}
@@ -266,11 +273,7 @@
     const fps = state.quality.fps || 30;
     const videoStream = compositor.captureRecordStream(fps);
     const audioStream = mixer.getMixedStream();
-
-    const combined = new MediaStream([
-      ...videoStream.getVideoTracks(),
-      ...audioStream.getAudioTracks()
-    ]);
+    const combined = new MediaStream([...videoStream.getVideoTracks(), ...audioStream.getAudioTracks()]);
 
     const preferredMimes =
       state.quality.format === 'mp4'
@@ -351,6 +354,46 @@
     updateTimerText(0);
   }
 
+  // --- RTMP Live Streaming ---
+  async function toggleLiveStream() {
+    if (state.stream.live) {
+      if (streamRecorder && streamRecorder.state !== 'inactive') streamRecorder.stop();
+      streamRecorder = null;
+      await api.stopLiveStream();
+      showToast('Live Stream ended');
+      return;
+    }
+
+    const rtmpUrl = document.getElementById('rtmpUrlInput').value.trim();
+    const streamKey = document.getElementById('streamKeyInput').value.trim();
+    if (!rtmpUrl) {
+      showToast('Enter an RTMP server URL first');
+      return;
+    }
+    try {
+      await api.startLiveStream({
+        rtmpUrl,
+        streamKey,
+        bitrateMbps: Math.min(state.quality.videoBitrateMbps || 6, 8),
+        fps: state.quality.fps || 30
+      });
+      const videoStream = compositor.captureRecordStream(state.quality.fps || 30);
+      const audioStream = mixer.getMixedStream();
+      const combined = new MediaStream([...videoStream.getVideoTracks(), ...audioStream.getAudioTracks()]);
+      const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus') ? 'video/webm;codecs=vp8,opus' : 'video/webm';
+      streamRecorder = new MediaRecorder(combined, { mimeType: mime, videoBitsPerSecond: 6_000_000 });
+      streamRecorder.ondataavailable = async (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          api.sendStreamChunk(await ev.data.arrayBuffer());
+        }
+      };
+      streamRecorder.start(250);
+      showToast('Live Stream started!');
+    } catch (err) {
+      showToast('Stream error: ' + err.message, 4500);
+    }
+  }
+
   async function takeSnapshot() {
     const prevHandles = compositor.showHandles;
     compositor.showHandles = false;
@@ -397,15 +440,10 @@
       return;
     }
 
-    // Annotation drawing
     if (activeTool === 'pen' || activeTool === 'highlight') {
       compositor.inProgressAnnotation = { tool: activeTool, color: drawColor, points: [pt] };
     } else {
-      compositor.inProgressAnnotation = {
-        tool: activeTool,
-        color: drawColor,
-        x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y
-      };
+      compositor.inProgressAnnotation = { tool: activeTool, color: drawColor, x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y };
     }
   });
 
@@ -418,7 +456,6 @@
       if (dragCtx.mode === 'move') {
         let nx = Protocol.clamp(o.x + dx, 0, 1 - o.w);
         let ny = Protocol.clamp(o.y + dy, 0, 1 - o.h);
-        // Magnetic center & edge snap
         compositor.snapLines = { x: null, y: null };
         if (Math.abs(nx + o.w / 2 - 0.5) < 0.015) {
           nx = 0.5 - o.w / 2;
@@ -464,7 +501,6 @@
 
   // --- UI Synchronization ---
   function renderStateToUI() {
-    // Wi-Fi Phone status
     const pill = document.getElementById('wifiStatusPill');
     const statusText = document.getElementById('wifiStatusText');
     const remoteActions = document.getElementById('remotePhoneActions');
@@ -473,8 +509,9 @@
       pill.classList.add('connected');
       statusText.textContent = `Phone: ${state.phone.deviceName}`;
       remoteActions.style.display = 'grid';
-      const bat = state.phone.battery !== null ? ` • ${state.phone.battery}% bat` : '';
-      phoneTelemetry.textContent = `Connected (${state.phone.lens} ${state.phone.resolution} @ ${state.phone.targetFps}fps${bat})`;
+      const bat = state.phone.battery !== null ? ` • ${state.phone.battery}%` : '';
+      const castBadge = state.phone.screenCasting ? ' • CASTING' : '';
+      phoneTelemetry.textContent = `Connected (${state.phone.lens} ${state.phone.resolution}${bat}${castBadge})`;
     } else {
       pill.classList.remove('connected');
       statusText.textContent = 'Phone Wi-Fi: Waiting';
@@ -482,7 +519,12 @@
       phoneTelemetry.textContent = 'Open FrameLink Android app on same Wi-Fi & scan QR';
     }
 
-    // Recording Transport
+    document.getElementById('liveBadge').style.display = state.stream?.live ? 'inline-flex' : 'none';
+    document.getElementById('toggleLiveStreamBtn').textContent = state.stream?.live ? 'Stop Live Stream' : 'Go Live (RTMP)';
+    document.getElementById('toggleProjectorBtn').textContent = state.projector?.active
+      ? 'Close Projector'
+      : 'Open Fullscreen Projector';
+
     const recBtn = document.getElementById('recBtn');
     const recLabel = document.getElementById('recBtnLabel');
     const pauseBtn = document.getElementById('pauseBtn');
@@ -503,12 +545,10 @@
       pauseBtn.textContent = 'Pause';
     }
 
-    // Capture mode tabs
     document.querySelectorAll('#captureModeTabs .seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.mode === state.recording.captureMode);
     });
 
-    // Audio
     document.getElementById('sysAudioToggle').checked = state.audio.systemEnabled;
     document.getElementById('sysAudioVol').value = state.audio.systemVolume;
     document.getElementById('micToggle').checked = state.audio.micEnabled;
@@ -517,10 +557,11 @@
     document.getElementById('phoneAudioVol').value = state.audio.phoneVolume;
     mixer.applySettings(state.audio);
 
-    // Camera
+    document.getElementById('desktopAudioToPhone').checked = Boolean(state.phone.desktopAudioToPhone);
     document.getElementById('camEnabled').checked = state.camera.enabled;
     document.getElementById('camSourceSelect').value = state.camera.source;
     document.getElementById('localCamRow').style.display = state.camera.source === 'local' ? 'flex' : 'none';
+    document.getElementById('camFitSelect').value = state.camera.fitMode || 'contain';
     document.getElementById('camSize').value = state.camera.w;
     document.getElementById('camSizeVal').textContent = Math.round(state.camera.w * 100) + '%';
     document.getElementById('camZoom').value = state.camera.zoom;
@@ -540,7 +581,6 @@
       b.classList.toggle('cyan', b.dataset.shape === state.camera.shape);
     });
 
-    // Logo & Title & Cursor
     document.getElementById('logoEnabled').checked = state.logo.enabled;
     document.getElementById('logoScale').value = state.logo.w;
     document.getElementById('logoScaleVal').textContent = Math.round(state.logo.w * 100) + '%';
@@ -560,7 +600,6 @@
     document.getElementById('cursorRipple').checked = state.cursor.clickRipple;
     document.getElementById('cursorColor').value = state.cursor.highlightColor;
 
-    // Output
     document.getElementById('quickPresetSelect').value =
       state.quality.preset === 'custom' ? 'studio_1080_60' : state.quality.preset;
     document.getElementById('outputPresetSelect').value = state.quality.preset;
@@ -578,6 +617,11 @@
   document.getElementById('openFolderBtn').onclick = () => api.openOutputFolder();
   document.getElementById('refreshSourcesBtn').onclick = refreshSources;
   document.getElementById('pickRegionBtn').onclick = () => api.openRegionPicker(null);
+
+  document.getElementById('camOnlyModeBtn').onclick = async () => {
+    await patchState({ recording: { captureMode: 'camera_only' } });
+    renderSourceList();
+  };
 
   document.querySelectorAll('#captureModeTabs .seg-btn').forEach((btn) => {
     btn.onclick = async () => {
@@ -631,17 +675,19 @@
 
   // Phone & Camera bindings
   document.getElementById('refreshQrBtn').onclick = async () => updateWifiUI(await api.getQrPairingInfo());
-  document.getElementById('ipSelect').onchange = async (e) => {
-    updateWifiUI(await api.setPreferredIp(e.target.value));
-  };
+  document.getElementById('ipSelect').onchange = async (e) => updateWifiUI(await api.setPreferredIp(e.target.value));
   document.getElementById('flipPhoneLensBtn').onclick = () => api.sendPhoneCommand('switch_lens');
   document.getElementById('toggleTorchBtn').onclick = () => api.sendPhoneCommand('toggle_torch');
+  document.getElementById('desktopAudioToPhone').onchange = (e) =>
+    patchState({ phone: { desktopAudioToPhone: e.target.checked } });
+
   document.getElementById('camEnabled').onchange = (e) => patchState({ camera: { enabled: e.target.checked } });
   document.getElementById('camSourceSelect').onchange = async (e) => {
     await patchState({ camera: { source: e.target.value } });
     await attachLocalCam(document.getElementById('localCamSelect').value);
   };
   document.getElementById('localCamSelect').onchange = (e) => attachLocalCam(e.target.value);
+  document.getElementById('camFitSelect').onchange = (e) => patchState({ camera: { fitMode: e.target.value } });
   document.querySelectorAll('#camShapeBtns button').forEach((btn) => {
     btn.onclick = () => patchState({ camera: { shape: btn.dataset.shape } });
   });
@@ -691,6 +737,40 @@
   document.getElementById('cursorRipple').onchange = (e) => patchState({ cursor: { clickRipple: e.target.checked } });
   document.getElementById('cursorColor').oninput = (e) => patchState({ cursor: { highlightColor: e.target.value } });
 
+  // Broadcast, Projector & Conference bindings
+  document.getElementById('streamPlatform').onchange = (e) => {
+    const url = STREAM_RTMP_PRESETS[e.target.value] || '';
+    if (url) document.getElementById('rtmpUrlInput').value = url;
+  };
+  document.getElementById('toggleLiveStreamBtn').onclick = toggleLiveStream;
+
+  const toggleProjector = async () => {
+    if (state.projector?.active) {
+      await api.closeProjector();
+    } else {
+      const id = document.getElementById('projectorDisplaySelect').value;
+      await api.openProjector(id);
+    }
+  };
+  document.getElementById('toggleProjectorBtn').onclick = toggleProjector;
+  document.getElementById('topProjectorBtn').onclick = toggleProjector;
+
+  const openConf = async () => {
+    const roomId = document.getElementById('confRoomInput').value.trim() || 'tsl-studio';
+    const url = await api.openConferenceWindow(roomId);
+    document.getElementById('confUrlText').textContent = url;
+  };
+  document.getElementById('openConfBtn').onclick = openConf;
+  document.getElementById('topConferenceBtn').onclick = openConf;
+  document.getElementById('copyConfUrlBtn').onclick = async () => {
+    const roomId = document.getElementById('confRoomInput').value.trim() || 'tsl-studio';
+    const url = wifiInfo ? `http://${wifiInfo.ip}:${wifiInfo.port}/room?id=${encodeURIComponent(roomId)}` : '';
+    if (url) {
+      await navigator.clipboard.writeText(url).catch(() => {});
+      showToast('Conference link copied: ' + url);
+    }
+  };
+
   // Output & Quality bindings
   document.getElementById('quickPresetSelect').onchange = (e) => patchState({ quality: { preset: e.target.value } });
   document.getElementById('outputPresetSelect').onchange = (e) => patchState({ quality: { preset: e.target.value } });
@@ -703,7 +783,7 @@
     document.getElementById('outputDirText').textContent = dir;
   };
 
-  // Media Library Modal
+  // Media Library & About Modals
   async function loadMediaLibrary() {
     const items = await api.listMediaFiles();
     const grid = document.getElementById('mediaGrid');
@@ -756,6 +836,8 @@
   };
   document.getElementById('closeLibBtn').onclick = () => document.getElementById('libraryModal').classList.remove('open');
   document.getElementById('refreshLibBtn').onclick = loadMediaLibrary;
+  document.getElementById('aboutBtn').onclick = () => document.getElementById('aboutModal').classList.add('open');
+  document.getElementById('closeAboutBtn').onclick = () => document.getElementById('aboutModal').classList.remove('open');
 
   // --- Events from Main / Wi-Fi Phone ---
   api.onStateChanged((nextState, source) => {
@@ -767,7 +849,11 @@
   });
 
   api.onPhoneVideoFrame((buffer) => compositor.pushPhoneFrame(buffer));
+  api.onPhoneScreenFrame((buffer) => compositor.pushPhoneScreenFrame(buffer));
   api.onPhoneAudioChunk((buffer) => mixer.pushPhonePcm16(new Uint8Array(buffer), 16000));
+  api.onStreamStatus((info) => {
+    if (info?.error) showToast('Stream error: ' + info.error, 4500);
+  });
 
   api.onRemoteCommand(({ command }) => {
     if (command === 'toggle_record') toggleRecording();
@@ -776,6 +862,7 @@
     else if (command === 'toggle_pause') togglePause();
     else if (command === 'snapshot') takeSnapshot();
     else if (command === 'toggle_camera') patchState({ camera: { enabled: !state.camera.enabled } });
+    else if (command === 'toggle_projector') toggleProjector();
     else if (command === 'toggle_draw') {
       const nextTool = activeTool === 'pen' ? 'select' : 'pen';
       document.querySelector(`.tool-btn[data-tool="${nextTool}"]`)?.click();

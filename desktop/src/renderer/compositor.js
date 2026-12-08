@@ -4,7 +4,7 @@ class StudioCompositor {
     this.previewCtx = previewCanvas.getContext('2d', { alpha: false });
     this.getState = getState;
 
-    // Clean offscreen canvas captured by MediaRecorder (no editor handles/guides)
+    // Clean offscreen canvas captured by MediaRecorder & Live Stream (no editor handles/guides)
     this.recordCanvas = document.createElement('canvas');
     this.recordCanvas.width = 1920;
     this.recordCanvas.height = 1080;
@@ -12,60 +12,51 @@ class StudioCompositor {
 
     // Offscreen canvas for chroma key pixel processing
     this.chromaCanvas = document.createElement('canvas');
-    this.chromaCanvas.width = 320;
-    this.chromaCanvas.height = 180;
+    this.chromaCanvas.width = 480;
+    this.chromaCanvas.height = 270;
     this.chromaCtx = this.chromaCanvas.getContext('2d', { willReadFrequently: true });
 
-    // Offscreen canvas for desktop-to-phone thumbnail streaming
+    // Offscreen canvas for desktop-to-phone thumbnail & projector streaming
     this.thumbCanvas = document.createElement('canvas');
-    this.thumbCanvas.width = 480;
-    this.thumbCanvas.height = 270;
+    this.thumbCanvas.width = 640;
+    this.thumbCanvas.height = 360;
     this.thumbCtx = this.thumbCanvas.getContext('2d', { alpha: false });
+
+    this.projCanvas = document.createElement('canvas');
+    this.projCanvas.width = 1280;
+    this.projCanvas.height = 720;
+    this.projCtx = this.projCanvas.getContext('2d', { alpha: false });
 
     this.screenVideo = null;
     this.localCamVideo = null;
-    this.phoneCamImage = null; // Latest decoded ImageBitmap from Wi-Fi phone
+    this.phoneCamImage = null;
+    this.phoneScreenImage = null;
     this.logoImage = null;
     this.defaultLogoImage = this._createDefaultBadge();
 
-    this.activeOverlay = 'camera'; // 'camera' | 'logo' | 'title' | null
+    this.activeOverlay = 'camera';
     this.showHandles = true;
     this.snapLines = { x: null, y: null };
 
-    // Cursor & click ripples
     this.cursorNorm = { x: 0.5, y: 0.5, visible: false };
     this.ripples = [];
-
-    // Live annotations
     this.annotations = [];
     this.inProgressAnnotation = null;
 
-    // Telemetry
     this.rafId = null;
     this.lastFrameTs = 0;
     this.frameCount = 0;
     this.measuredFps = 0;
     this.fpsWindowStart = performance.now();
     this.onPreviewFrame = null;
+    this.onProjectorFrame = null;
     this.lastThumbSent = 0;
+    this.lastProjSent = 0;
   }
 
   _createDefaultBadge() {
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="220" height="72" viewBox="0 0 220 72">
-      <defs>
-        <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#00E5FF"/>
-          <stop offset="100%" stop-color="#3B82F6"/>
-        </linearGradient>
-      </defs>
-      <rect x="2" y="2" width="216" height="68" rx="16" fill="rgba(11,14,20,0.85)" stroke="url(#g)" stroke-width="2.5"/>
-      <rect x="14" y="16" width="40" height="40" rx="10" fill="url(#g)"/>
-      <text x="34" y="42" text-anchor="middle" font-family="Segoe UI,sans-serif" font-weight="900" font-size="18" fill="#071018">FL</text>
-      <text x="66" y="36" font-family="Segoe UI,sans-serif" font-weight="800" font-size="19" fill="#FFFFFF">FrameLink</text>
-      <text x="66" y="54" font-family="Segoe UI,sans-serif" font-weight="600" font-size="11" fill="#00E5FF">STUDIO PRO</text>
-    </svg>`;
     const img = new Image();
-    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    img.src = '../../assets/tsl-logo.png';
     return img;
   }
 
@@ -102,6 +93,17 @@ class StudioCompositor {
     } catch (_) {}
   }
 
+  async pushPhoneScreenFrame(buffer) {
+    try {
+      const blob = new Blob([buffer], { type: 'image/jpeg' });
+      const bmp = await createImageBitmap(blob);
+      if (this.phoneScreenImage && typeof this.phoneScreenImage.close === 'function') {
+        this.phoneScreenImage.close();
+      }
+      this.phoneScreenImage = bmp;
+    } catch (_) {}
+  }
+
   setLogoDataUrl(dataUrl) {
     if (!dataUrl) {
       this.logoImage = null;
@@ -122,25 +124,12 @@ class StudioCompositor {
     this.ripples.push({ x: xNorm, y: yNorm, start: performance.now() });
   }
 
-  getOverlayRectPx(overlayKey, canvasW, canvasH) {
-    const s = this.getState();
-    const o = s[overlayKey];
-    if (!o) return null;
-    return {
-      x: o.x * canvasW,
-      y: o.y * canvasH,
-      w: o.w * canvasW,
-      h: o.h * canvasH
-    };
-  }
-
   hitTestOverlay(nx, ny) {
     const s = this.getState();
     const order = ['title', 'logo', 'camera'];
     for (const key of order) {
       const o = s[key];
       if (!o || !o.enabled) continue;
-      // Check resize handle (bottom-right corner)
       const handleSize = 0.03;
       if (
         nx >= o.x + o.w - handleSize &&
@@ -178,7 +167,7 @@ class StudioCompositor {
         this.fpsWindowStart = now;
       }
 
-      if (this.onPreviewFrame && now - this.lastThumbSent > 90) {
+      if (this.onPreviewFrame && state.phone?.connected && now - this.lastThumbSent > 75) {
         this.lastThumbSent = now;
         this.thumbCtx.drawImage(this.recordCanvas, 0, 0, this.thumbCanvas.width, this.thumbCanvas.height);
         this.thumbCanvas.toBlob(
@@ -188,7 +177,21 @@ class StudioCompositor {
             }
           },
           'image/jpeg',
-          0.55
+          0.62
+        );
+      }
+
+      if (this.onProjectorFrame && state.projector?.active && now - this.lastProjSent > 32) {
+        this.lastProjSent = now;
+        this.projCtx.drawImage(this.recordCanvas, 0, 0, this.projCanvas.width, this.projCanvas.height);
+        this.projCanvas.toBlob(
+          (blob) => {
+            if (blob && this.onProjectorFrame) {
+              blob.arrayBuffer().then((ab) => this.onProjectorFrame(new Uint8Array(ab)));
+            }
+          },
+          'image/jpeg',
+          0.78
         );
       }
     };
@@ -208,10 +211,11 @@ class StudioCompositor {
 
   _renderRecordFrame(state, now) {
     const ctx = this.recordCtx;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     const W = this.recordCanvas.width;
     const H = this.recordCanvas.height;
 
-    // 1. Background / Screen source
     ctx.fillStyle = '#070a10';
     ctx.fillRect(0, 0, W, H);
 
@@ -222,6 +226,17 @@ class StudioCompositor {
       grad.addColorStop(1, '#07141f');
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, W, H);
+    } else if (state.recording.captureMode === 'phone_screen') {
+      if (this.phoneScreenImage) {
+        const sw = this.phoneScreenImage.width;
+        const sh = this.phoneScreenImage.height;
+        const scale = Math.min(W / sw, H / sh);
+        const dw = sw * scale;
+        const dh = sh * scale;
+        ctx.drawImage(this.phoneScreenImage, (W - dw) / 2, (H - dh) / 2, dw, dh);
+      } else {
+        this._drawMessageStage(ctx, W, H, 'Tap "Cast Screen" on FrameLink Mobile to cast your phone screen');
+      }
     } else if (this.screenVideo && this.screenVideo.readyState >= 2) {
       const vw = this.screenVideo.videoWidth || W;
       const vh = this.screenVideo.videoHeight || H;
@@ -233,19 +248,16 @@ class StudioCompositor {
         const sh = Math.max(16, Math.floor(r.h * vh));
         ctx.drawImage(this.screenVideo, sx, sy, sw, sh, 0, 0, W, H);
       } else {
-        // Aspect-fit screen into output canvas
         const scale = Math.min(W / vw, H / vh);
         const dw = vw * scale;
         const dh = vh * scale;
-        const dx = (W - dw) / 2;
-        const dy = (H - dh) / 2;
-        ctx.drawImage(this.screenVideo, dx, dy, dw, dh);
+        ctx.drawImage(this.screenVideo, (W - dw) / 2, (H - dh) / 2, dw, dh);
       }
     } else {
-      this._drawPlaceholderStage(ctx, W, H);
+      this._drawMessageStage(ctx, W, H, 'Select a Display, Window, Region, or Phone Screen on the left');
     }
 
-    // 2. Cursor Halo & Click Ripples
+    // Cursor Halo & Click Ripples
     if (state.cursor?.highlightEnabled && this.cursorNorm.visible) {
       const cx = this.cursorNorm.x * W;
       const cy = this.cursorNorm.y * H;
@@ -276,26 +288,22 @@ class StudioCompositor {
       }
     }
 
-    // 3. Live Annotations (Pen, Arrow, Box, Highlighter)
     this._drawAnnotations(ctx, W, H);
 
-    // 4. Camera Overlay (Wi-Fi Phone or Local Webcam)
     if (state.camera?.enabled) {
       this._drawCameraOverlay(ctx, W, H, state.camera);
     }
 
-    // 5. Logo / Watermark Overlay
     if (state.logo?.enabled) {
       this._drawLogoOverlay(ctx, W, H, state.logo);
     }
 
-    // 6. Title / Lower-Third Overlay
     if (state.title?.enabled) {
       this._drawTitleOverlay(ctx, W, H, state.title);
     }
   }
 
-  _drawPlaceholderStage(ctx, W, H) {
+  _drawMessageStage(ctx, W, H, message) {
     ctx.save();
     ctx.fillStyle = '#0b1019';
     ctx.fillRect(0, 0, W, H);
@@ -309,9 +317,9 @@ class StudioCompositor {
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
     }
     ctx.fillStyle = '#8B98B0';
-    ctx.font = `600 ${Math.round(W * 0.022)}px Segoe UI, sans-serif`;
+    ctx.font = `600 ${Math.round(W * 0.02)}px Segoe UI, sans-serif`;
     ctx.textAlign = 'center';
-    ctx.fillText('Select a Display, Window, or Region on the left to start capturing', W / 2, H / 2);
+    ctx.fillText(message, W / 2, H / 2);
     ctx.restore();
   }
 
@@ -337,6 +345,8 @@ class StudioCompositor {
 
     ctx.save();
     ctx.globalAlpha = cam.opacity ?? 1;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
 
     if (cam.shadow) {
       ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
@@ -344,7 +354,6 @@ class StudioCompositor {
       ctx.shadowOffsetY = 8;
     }
 
-    // Clip shape path
     ctx.beginPath();
     if (cam.shape === 'circle') {
       ctx.arc(x + w / 2, y + h / 2, w / 2, 0, Math.PI * 2);
@@ -355,8 +364,7 @@ class StudioCompositor {
       ctx.rect(x, y, w, h);
     }
 
-    // Draw background so shadow renders cleanly even before clip
-    ctx.fillStyle = '#0d1523';
+    ctx.fillStyle = '#0b111c';
     ctx.fill();
     ctx.shadowBlur = 0;
     ctx.shadowOffsetY = 0;
@@ -373,9 +381,11 @@ class StudioCompositor {
       const sw = drawSource.videoWidth || drawSource.width || 640;
       const sh = drawSource.videoHeight || drawSource.height || 360;
       const zoom = cam.zoom || 1;
-      const coverScale = Math.max(w / sw, h / sh) * zoom;
-      const dw = sw * coverScale;
-      const dh = sh * coverScale;
+      // Use 'contain' by default (for non-circle) so portrait/landscape camera feeds never over-zoom or look pixelated!
+      const useCover = cam.fitMode === 'cover' || cam.shape === 'circle';
+      const fitScale = (useCover ? Math.max(w / sw, h / sh) : Math.min(w / sw, h / sh)) * zoom;
+      const dw = sw * fitScale;
+      const dh = sh * fitScale;
       const dx = x + (w - dw) / 2;
       const dy = y + (h - dh) / 2;
 
@@ -387,7 +397,6 @@ class StudioCompositor {
         ctx.drawImage(drawSource, dx, dy, dw, dh);
       }
     } else {
-      // Friendly waiting placeholder
       ctx.fillStyle = '#111a2b';
       ctx.fillRect(x, y, w, h);
       ctx.fillStyle = '#00E5FF';
@@ -400,7 +409,6 @@ class StudioCompositor {
     }
     ctx.restore();
 
-    // Border stroke
     if ((cam.borderWidth || 0) > 0) {
       ctx.lineWidth = cam.borderWidth * (W / 1280);
       ctx.strokeStyle = cam.borderColor || '#00E5FF';
@@ -410,8 +418,8 @@ class StudioCompositor {
   }
 
   _processChromaKey(source, hexColor, tolerance) {
-    const cw = 320;
-    const ch = 180;
+    const cw = 480;
+    const ch = 270;
     this.chromaCtx.clearRect(0, 0, cw, ch);
     this.chromaCtx.drawImage(source, 0, 0, cw, ch);
     const frame = this.chromaCtx.getImageData(0, 0, cw, ch);
@@ -436,11 +444,11 @@ class StudioCompositor {
 
   _drawLogoOverlay(ctx, W, H, logo) {
     const img = this.logoImage || this.defaultLogoImage;
-    if (!img || !img.complete) return;
+    if (!img || !img.complete || !img.naturalWidth) return;
     const x = logo.x * W;
     const y = logo.y * H;
     const w = logo.w * W;
-    const aspect = img.naturalHeight && img.naturalWidth ? img.naturalHeight / img.naturalWidth : 0.4;
+    const aspect = img.naturalHeight / img.naturalWidth;
     const h = w * aspect;
 
     ctx.save();
@@ -556,7 +564,6 @@ class StudioCompositor {
 
     if (!this.showHandles) return;
 
-    // Draw snap guides
     pCtx.save();
     pCtx.strokeStyle = 'rgba(0, 229, 255, 0.65)';
     pCtx.lineWidth = 1;
@@ -571,7 +578,6 @@ class StudioCompositor {
     }
     pCtx.restore();
 
-    // Draw interactive selection box for active overlay
     const key = this.activeOverlay;
     if (key && state[key]?.enabled) {
       const o = state[key];
@@ -585,7 +591,6 @@ class StudioCompositor {
       pCtx.setLineDash([6, 4]);
       pCtx.strokeRect(rx, ry, rw, rh);
       pCtx.setLineDash([]);
-      // Bottom-right resize grip
       pCtx.fillStyle = '#00E5FF';
       pCtx.fillRect(rx + rw - 7, ry + rh - 7, 14, 14);
       pCtx.restore();

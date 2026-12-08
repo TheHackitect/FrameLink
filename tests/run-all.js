@@ -8,7 +8,7 @@ const { execFileSync } = require('child_process');
 
 const Protocol = require('../shared/protocol');
 const { WifiStudioServer, getLocalIPv4Addresses } = require('../desktop/src/main/wifi-server');
-const { checkFfmpegAvailable, exportRecording, findFfmpegBinary } = require('../desktop/src/main/ffmpeg-service');
+const { checkFfmpegAvailable, exportRecording, findFfmpegBinary, LiveRtmpStreamer } = require('../desktop/src/main/ffmpeg-service');
 const { WebSocket } = require('../desktop/node_modules/ws');
 
 let passed = 0;
@@ -72,27 +72,48 @@ async function run() {
     assert.deepStrictEqual(Buffer.from(dec.payload), sample);
   });
 
-  console.log('\n[2/3] Wi-Fi Discovery, HTTP & WebSocket Sync Integration Tests');
+  console.log('\n[2/3] Wi-Fi Discovery, HTTP, Media Download, Conference & WebSocket Integration Tests');
   const testWsPort = 48991;
   const testUdpPort = 48990;
-  const server = new WifiStudioServer({ wsPort: testWsPort, udpPort: testUdpPort });
+  const mediaTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'framelink-media-'));
+  fs.writeFileSync(path.join(mediaTmpDir, 'demo-clip.mp4'), Buffer.from('0123456789ABCDEF'));
+
+  const server = new WifiStudioServer({
+    wsPort: testWsPort,
+    udpPort: testUdpPort,
+    getOutputDir: () => mediaTmpDir
+  });
   await server.start();
 
   try {
-    await test('HTTP /health, /companion, and /shared/protocol.js respond with 200', async () => {
+    await test('HTTP /health, /companion, /room, /api/media, and download endpoints work safely', async () => {
       const h = await httpGet(`http://127.0.0.1:${testWsPort}/health`);
       assert.strictEqual(h.status, 200);
       const parsed = JSON.parse(h.body);
       assert.strictEqual(parsed.ok, true);
-      assert.strictEqual(parsed.port, testWsPort);
+      assert.strictEqual(parsed.credits.company, 'TheHackitect Solutions Limited');
 
       const comp = await httpGet(`http://127.0.0.1:${testWsPort}/companion`);
       assert.strictEqual(comp.status, 200);
-      assert(comp.body.includes('FrameLink Mobile Remote'));
+      assert(comp.body.includes('FrameLink Remote'));
 
-      const protoJs = await httpGet(`http://127.0.0.1:${testWsPort}/shared/protocol.js`);
-      assert.strictEqual(protoJs.status, 200);
-      assert(protoJs.body.includes('FRAMELINK_DISCOVER_V1'));
+      const room = await httpGet(`http://127.0.0.1:${testWsPort}/room`);
+      assert.strictEqual(room.status, 200);
+      assert(room.body.includes('FrameLink Conference'));
+
+      const media = await httpGet(`http://127.0.0.1:${testWsPort}/api/media`);
+      assert.strictEqual(media.status, 200);
+      const list = JSON.parse(media.body).items;
+      assert.strictEqual(list.length, 1);
+      assert.strictEqual(list[0].name, 'demo-clip.mp4');
+
+      const dl = await httpGet(`http://127.0.0.1:${testWsPort}${list[0].downloadPath}`);
+      assert.strictEqual(dl.status, 200);
+      assert.strictEqual(dl.body, '0123456789ABCDEF');
+
+      // Ensure path traversal cannot escape mediaTmpDir
+      const trav = await httpGet(`http://127.0.0.1:${testWsPort}/api/media/download/..%2F..%2Fpackage.json`);
+      assert(trav.status === 400 || trav.status === 404);
     });
 
     await test('QR pairing payload generates valid data URL and prefers non-virtual IP', async () => {
@@ -182,9 +203,40 @@ async function run() {
       assert.strictEqual(server.state.camera.y, 0.35);
       assert.strictEqual(server.state.logo.enabled, true);
     });
+
+    await test('WebRTC Conference Room signaling relays join and chat between peers', async () => {
+      const wsA = new WebSocket(`ws://127.0.0.1:${testWsPort}`);
+      const wsB = new WebSocket(`ws://127.0.0.1:${testWsPort}`);
+      await Promise.all([
+        new Promise((r) => wsA.once('open', r)),
+        new Promise((r) => wsB.once('open', r))
+      ]);
+      const gotChat = new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('Conference chat timeout')), 3000);
+        wsB.on('message', (raw) => {
+          const msg = JSON.parse(raw.toString('utf8'));
+          if (msg.type === 'rtc_chat' && msg.text === 'Hello TSL') {
+            clearTimeout(t);
+            resolve();
+          }
+        });
+      });
+      wsA.send(JSON.stringify({ type: 'rtc_join', roomId: 'test-room', name: 'Host', isHost: true }));
+      wsB.send(JSON.stringify({ type: 'rtc_join', roomId: 'test-room', name: 'Guest' }));
+      setTimeout(() => wsA.send(JSON.stringify({ type: 'rtc_chat', text: 'Hello TSL' })), 120);
+      await gotChat;
+      wsA.close();
+      wsB.close();
+    });
   } finally {
     await server.stop();
+    fs.rmSync(mediaTmpDir, { recursive: true, force: true });
   }
+
+  await test('LiveRtmpStreamer validates RTMP URLs safely', () => {
+    const streamer = new LiveRtmpStreamer();
+    assert.throws(() => streamer.start({ rtmpUrl: 'http://invalid', streamKey: 'abc' }));
+  });
 
   console.log('\n[3/3] FFmpeg Transcoding & Export Pipeline Tests');
   const ff = await checkFfmpegAvailable();

@@ -1,0 +1,4 @@
+-keep class com.thehackitect.framelink.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-keepattributes *Annotation*

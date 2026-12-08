@@ -22,14 +22,24 @@ data class DiscoveredHost(
     val port: Int
 )
 
+data class RemoteMediaItem(
+    val name: String,
+    val ext: String,
+    val kind: String,
+    val sizeBytes: Long,
+    val downloadPath: String
+)
+
 class WifiClientManager(
     private val listener: Listener
 ) {
     interface Listener {
-        fun onConnected(hostName: String)
+        fun onConnected(hostName: String, ip: String, port: Int)
         fun onDisconnected(reason: String)
         fun onStateSync(stateJson: JSONObject)
         fun onDesktopPreview(jpegBytes: ByteArray)
+        fun onDesktopAudio(pcm16Bytes: ByteArray)
+        fun onMediaUpdated(items: List<RemoteMediaItem>)
         fun onPhoneCommand(command: String, payload: JSONObject?)
         fun onLatencyMeasured(latencyMs: Long)
         fun onHostsDiscovered(hosts: List<DiscoveredHost>)
@@ -48,6 +58,11 @@ class WifiClientManager(
     var isConnected = false
         private set
 
+    var connectedIp: String = ""
+        private set
+    var connectedPort: Int = FrameLinkProtocol.WS_SERVER_PORT
+        private set
+
     fun discoverLanHosts() {
         CoroutineScope(Dispatchers.IO).launch {
             val found = linkedMapOf<String, DiscoveredHost>()
@@ -58,7 +73,6 @@ class WifiClientManager(
                 socket.soTimeout = 1200
                 val payload = FrameLinkProtocol.DISCOVERY_MAGIC.toByteArray(Charsets.UTF_8)
 
-                // Send to global broadcast AND all active interface subnet broadcasts (crucial for phone hotspot)
                 val targets = linkedSetOf(InetAddress.getByName("255.255.255.255"))
                 try {
                     val ifaces = NetworkInterface.getNetworkInterfaces()
@@ -123,9 +137,7 @@ class WifiClientManager(
                 try {
                     val req = Request.Builder().url("http://$candidate:$port/health").build()
                     probeClient.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            winner = candidate
-                        }
+                        if (resp.isSuccessful) winner = candidate
                     }
                     if (winner != null) break
                 } catch (_: Exception) {
@@ -141,6 +153,8 @@ class WifiClientManager(
 
     fun connect(ip: String, port: Int) {
         disconnect()
+        connectedIp = ip
+        connectedPort = port
         val url = "ws://$ip:$port"
         val req = Request.Builder().url(url).build()
         webSocket = client.newWebSocket(req, object : WebSocketListener() {
@@ -154,6 +168,7 @@ class WifiClientManager(
                     .put("targetFps", 30)
                 ws.send(reg.toString())
                 startPingLoop(ws)
+                fetchMediaList()
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
@@ -162,7 +177,7 @@ class WifiClientManager(
                     when (msg.optString("type")) {
                         "welcome" -> {
                             val hostName = msg.optString("hostName", ip)
-                            mainHandler.post { listener.onConnected(hostName) }
+                            mainHandler.post { listener.onConnected(hostName, ip, port) }
                             msg.optJSONObject("state")?.let { st ->
                                 mainHandler.post { listener.onStateSync(st) }
                             }
@@ -171,6 +186,11 @@ class WifiClientManager(
                             msg.optJSONObject("state")?.let { st ->
                                 mainHandler.post { listener.onStateSync(st) }
                             }
+                        }
+                        "media_updated" -> {
+                            val arr = msg.optJSONArray("items")
+                            val list = parseMediaArray(arr)
+                            mainHandler.post { listener.onMediaUpdated(list) }
                         }
                         "phone_command" -> {
                             val cmd = msg.optString("command")
@@ -194,6 +214,8 @@ class WifiClientManager(
                     val pkt = FrameLinkProtocol.decodeBinaryPacket(bytes.toByteArray())
                     if (pkt.type == FrameLinkProtocol.BIN_DESKTOP_PREVIEW) {
                         mainHandler.post { listener.onDesktopPreview(pkt.payload) }
+                    } else if (pkt.type == FrameLinkProtocol.BIN_DESKTOP_AUDIO) {
+                        listener.onDesktopAudio(pkt.payload)
                     }
                 } catch (_: Exception) {
                 }
@@ -207,6 +229,40 @@ class WifiClientManager(
                 handleDisconnect(t.message ?: "Connection failed")
             }
         })
+    }
+
+    fun fetchMediaList() {
+        if (connectedIp.isBlank()) return
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val req = Request.Builder().url("http://$connectedIp:$connectedPort/api/media").build()
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string() ?: return@use
+                    val arr = JSONObject(body).optJSONArray("items")
+                    val list = parseMediaArray(arr)
+                    mainHandler.post { listener.onMediaUpdated(list) }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun parseMediaArray(arr: org.json.JSONArray?): List<RemoteMediaItem> {
+        val list = mutableListOf<RemoteMediaItem>()
+        if (arr == null) return list
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            list.add(
+                RemoteMediaItem(
+                    name = o.optString("name"),
+                    ext = o.optString("ext"),
+                    kind = o.optString("kind"),
+                    sizeBytes = o.optLong("sizeBytes"),
+                    downloadPath = o.optString("downloadPath")
+                )
+            )
+        }
+        return list
     }
 
     private fun startPingLoop(ws: WebSocket) {
@@ -237,6 +293,13 @@ class WifiClientManager(
         val ws = webSocket ?: return
         if (!isConnected || ws.queueSize() > 512 * 1024) return
         val packet = FrameLinkProtocol.encodeBinaryPacket(FrameLinkProtocol.BIN_PHONE_VIDEO, jpegBytes)
+        ws.send(packet.toByteString())
+    }
+
+    fun sendScreenFrame(jpegBytes: ByteArray) {
+        val ws = webSocket ?: return
+        if (!isConnected || ws.queueSize() > 512 * 1024) return
+        val packet = FrameLinkProtocol.encodeBinaryPacket(FrameLinkProtocol.BIN_PHONE_SCREEN, jpegBytes)
         ws.send(packet.toByteString())
     }
 
@@ -272,7 +335,7 @@ class WifiClientManager(
         ws.send(JSONObject().put("type", "command").put("command", command).toString())
     }
 
-    fun sendTelemetry(lens: String, latencyMs: Long, torch: Boolean) {
+    fun sendTelemetry(lens: String, latencyMs: Long, torch: Boolean, screenCasting: Boolean) {
         val ws = webSocket ?: return
         if (!isConnected) return
         ws.send(
@@ -281,6 +344,7 @@ class WifiClientManager(
                 .put("lens", lens)
                 .put("latencyMs", latencyMs)
                 .put("torch", torch)
+                .put("screenCasting", screenCasting)
                 .toString()
         )
     }

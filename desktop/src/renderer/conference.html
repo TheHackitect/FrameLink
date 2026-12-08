@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FrameLink Video Conference — TheHackitect Solutions Limited</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #090c12; color: #eef2f8;
+      font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
+      height: 100vh; display: flex; flex-direction: column;
+    }
+    header {
+      height: 56px; background: #10151f; border-bottom: 1px solid rgba(255,255,255,0.08);
+      padding: 0 18px; display: flex; align-items: center; justify-content: space-between;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+    .brand img { height: 28px; width: 28px; object-fit: contain; }
+    .main { flex: 1; display: grid; grid-template-columns: 1fr 300px; overflow: hidden; }
+    .grid {
+      padding: 16px; display: grid; gap: 12px;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      align-content: center; overflow-y: auto;
+    }
+    .tile {
+      position: relative; background: #121824; border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 14px; overflow: hidden; aspect-ratio: 16/9;
+    }
+    .tile video { width: 100%; height: 100%; object-fit: cover; background: #05070b; }
+    .tile .label {
+      position: absolute; bottom: 10px; left: 10px;
+      background: rgba(9,12,18,0.82); padding: 4px 10px; border-radius: 999px;
+      font-size: 12px; display: flex; align-items: center; gap: 6px;
+    }
+    .hand-badge {
+      position: absolute; top: 10px; right: 10px;
+      background: #ffb020; color: #071018; font-weight: 700; font-size: 11px;
+      padding: 3px 8px; border-radius: 999px;
+    }
+    .chat-panel {
+      background: #10151f; border-left: 1px solid rgba(255,255,255,0.08);
+      display: flex; flex-direction: column;
+    }
+    .chat-log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+    .chat-msg { background: #161d2b; padding: 8px 10px; border-radius: 9px; font-size: 12.5px; }
+    .chat-msg strong { color: #00e5ff; font-size: 11.5px; }
+    .chat-input { padding: 10px; border-top: 1px solid rgba(255,255,255,0.08); display: flex; gap: 6px; }
+    .chat-input input {
+      flex: 1; background: #090c12; border: 1px solid rgba(255,255,255,0.12);
+      color: #fff; border-radius: 8px; padding: 8px 10px; outline: none;
+    }
+    footer {
+      height: 68px; background: #10151f; border-top: 1px solid rgba(255,255,255,0.08);
+      display: flex; align-items: center; justify-content: center; gap: 10px; padding: 0 16px;
+    }
+    .btn {
+      padding: 9px 15px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.14);
+      background: #1b2436; color: #eef2f8; font-weight: 600; font-size: 13px; cursor: pointer;
+    }
+    .btn.on { background: rgba(0,229,255,0.16); color: #00e5ff; border-color: rgba(0,229,255,0.5); }
+    .btn.danger { background: #ff3b5c; border-color: #ff3b5c; color: #fff; }
+    .join-overlay {
+      position: fixed; inset: 0; background: rgba(9,12,18,0.94);
+      display: grid; place-items: center; z-index: 50;
+    }
+    .join-card {
+      width: 360px; background: #10151f; border: 1px solid rgba(0,229,255,0.35);
+      border-radius: 16px; padding: 22px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .join-card input {
+      background: #090c12; border: 1px solid rgba(255,255,255,0.14);
+      color: #fff; padding: 10px; border-radius: 9px;
+    }
+  </style>
+</head>
+<body>
+  <div class="join-overlay" id="joinOverlay">
+    <div class="join-card">
+      <div class="brand">
+        <img src="/assets/tsl-logo.png" alt="TSL" onerror="this.style.display='none'" />
+        <span>FrameLink Conference Room</span>
+      </div>
+      <div style="font-size:12px;color:#8b98b0;">Powered by TheHackitect Solutions Limited (tslweb.site)</div>
+      <input type="text" id="nameInput" placeholder="Your display name" value="Studio Host" />
+      <input type="text" id="roomInput" placeholder="Room ID" value="tsl-studio" />
+      <button class="btn on" id="joinBtn">Join Conference Room</button>
+    </div>
+  </div>
+
+  <header>
+    <div class="brand">
+      <img src="/assets/tsl-logo.png" alt="TSL" onerror="this.style.display='none'" />
+      <span>FrameLink Conference</span>
+      <span id="roomTag" style="font-size:12px;color:#00e5ff;background:rgba(0,229,255,0.12);padding:3px 9px;border-radius:999px;">Room: tsl-studio</span>
+    </div>
+    <div style="font-size:12px;color:#8b98b0;" id="peerCountTag">1 participant</div>
+  </header>
+
+  <main class="main">
+    <section class="grid" id="videoGrid">
+      <div class="tile" id="localTile">
+        <video id="localVideo" autoplay muted playsinline></video>
+        <div class="label" id="localLabel">You (Host)</div>
+      </div>
+    </section>
+
+    <aside class="chat-panel">
+      <div style="padding:12px;font-weight:700;font-size:12px;border-bottom:1px solid rgba(255,255,255,0.08);color:#8b98b0;">ROOM CHAT</div>
+      <div class="chat-log" id="chatLog"></div>
+      <div class="chat-input">
+        <input type="text" id="chatBox" placeholder="Send message..." />
+        <button class="btn on" id="sendChatBtn">Send</button>
+      </div>
+    </aside>
+  </main>
+
+  <footer>
+    <button class="btn on" id="micBtn">Mic: ON</button>
+    <button class="btn on" id="camBtn">Cam: ON</button>
+    <button class="btn" id="shareBtn">Share Screen</button>
+    <button class="btn" id="handBtn">Raise Hand</button>
+    <button class="btn" id="muteAllBtn" style="display:none;">Mute All</button>
+    <button class="btn danger" id="leaveBtn">Leave</button>
+  </footer>
+
+  <script>
+    const params = new URLSearchParams(location.search);
+    const isHost = params.get('host') === '1';
+    if (params.get('id')) document.getElementById('roomInput').value = params.get('id');
+    if (!isHost) document.getElementById('nameInput').value = 'Participant';
+    if (isHost) document.getElementById('muteAllBtn').style.display = 'inline-block';
+
+    let ws = null;
+    let myPeerId = null;
+    let localStream = null;
+    let micOn = true;
+    let camOn = true;
+    let handRaised = false;
+    const pcs = new Map();
+    const peerMeta = new Map();
+
+    const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+
+    async function startLocalMedia() {
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      } catch (_) {
+        try {
+          localStream = await navigator.mediaDevices.getUserMedia({ video: false, audio: true });
+          camOn = false;
+        } catch (__) {
+          localStream = new MediaStream();
+          micOn = false;
+          camOn = false;
+        }
+      }
+      document.getElementById('localVideo').srcObject = localStream;
+    }
+
+    document.getElementById('joinBtn').onclick = async () => {
+      const name = document.getElementById('nameInput').value.trim() || 'Guest';
+      const roomId = document.getElementById('roomInput').value.trim() || 'tsl-studio';
+      document.getElementById('roomTag').textContent = 'Room: ' + roomId;
+      document.getElementById('localLabel').textContent = name + (isHost ? ' (Host)' : '');
+      await startLocalMedia();
+      document.getElementById('joinOverlay').style.display = 'none';
+      connectWs(name, roomId);
+    };
+
+    function connectWs(name, roomId) {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${location.host}`);
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: 'rtc_join', roomId, name, isHost, micOn, camOn }));
+      };
+      ws.onmessage = async (ev) => {
+        if (ev.data instanceof Blob || ev.data instanceof ArrayBuffer) return;
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'rtc_joined') {
+          myPeerId = msg.peerId;
+          for (const p of msg.peers) {
+            if (p.peerId !== myPeerId) {
+              peerMeta.set(p.peerId, p);
+              await createOfferTo(p.peerId);
+            }
+          }
+          updatePeerCount();
+        } else if (msg.type === 'rtc_peer_joined') {
+          peerMeta.set(msg.peer.peerId, msg.peer);
+          updatePeerCount();
+        } else if (msg.type === 'rtc_peer_updated') {
+          peerMeta.set(msg.peer.peerId, msg.peer);
+          refreshTileBadges(msg.peer);
+        } else if (msg.type === 'rtc_peer_left') {
+          peerMeta.delete(msg.peerId);
+          closePeer(msg.peerId);
+          updatePeerCount();
+        } else if (msg.type === 'rtc_signal') {
+          await handleSignal(msg.from, msg.signal);
+        } else if (msg.type === 'rtc_chat') {
+          appendChat(msg.name, msg.text);
+        } else if (msg.type === 'rtc_force_mute') {
+          if (micOn) document.getElementById('micBtn').click();
+        } else if (msg.type === 'rtc_kicked') {
+          alert('You were removed by the host.');
+          location.reload();
+        }
+      };
+    }
+
+    function getOrCreatePc(peerId) {
+      if (pcs.has(peerId)) return pcs.get(peerId);
+      const pc = new RTCPeerConnection(rtcConfig);
+      pcs.set(peerId, pc);
+
+      for (const track of localStream.getTracks()) {
+        pc.addTrack(track, localStream);
+      }
+
+      pc.onicecandidate = (e) => {
+        if (e.candidate && ws) {
+          ws.send(JSON.stringify({ type: 'rtc_signal', to: peerId, signal: { candidate: e.candidate } }));
+        }
+      };
+
+      pc.ontrack = (e) => {
+        attachRemoteStream(peerId, e.streams[0]);
+      };
+      return pc;
+    }
+
+    async function createOfferTo(peerId) {
+      const pc = getOrCreatePc(peerId);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      ws.send(JSON.stringify({ type: 'rtc_signal', to: peerId, signal: { sdp: pc.localDescription } }));
+    }
+
+    async function handleSignal(fromId, signal) {
+      const pc = getOrCreatePc(fromId);
+      if (signal.sdp) {
+        await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+        if (signal.sdp.type === 'offer') {
+          const ans = await pc.createAnswer();
+          await pc.setLocalDescription(ans);
+          ws.send(JSON.stringify({ type: 'rtc_signal', to: fromId, signal: { sdp: pc.localDescription } }));
+        }
+      } else if (signal.candidate) {
+        await pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
+      }
+    }
+
+    function attachRemoteStream(peerId, stream) {
+      let tile = document.getElementById('tile-' + peerId);
+      const meta = peerMeta.get(peerId) || { name: 'Participant' };
+      if (!tile) {
+        tile = document.createElement('div');
+        tile.className = 'tile';
+        tile.id = 'tile-' + peerId;
+        tile.innerHTML = `<video autoplay playsinline></video><div class="label"></div>`;
+        document.getElementById('videoGrid').appendChild(tile);
+      }
+      tile.querySelector('video').srcObject = stream;
+      refreshTileBadges(meta);
+    }
+
+    function refreshTileBadges(meta) {
+      const tile = document.getElementById('tile-' + meta.peerId);
+      if (!tile) return;
+      tile.querySelector('.label').textContent = `${meta.name} ${meta.micOn ? '🎙️' : '🔇'}`;
+      let badge = tile.querySelector('.hand-badge');
+      if (meta.handRaised) {
+        if (!badge) {
+          badge = document.createElement('div');
+          badge.className = 'hand-badge';
+          badge.textContent = '✋ Hand Raised';
+          tile.appendChild(badge);
+        }
+      } else if (badge) {
+        badge.remove();
+      }
+    }
+
+    function closePeer(peerId) {
+      pcs.get(peerId)?.close();
+      pcs.delete(peerId);
+      document.getElementById('tile-' + peerId)?.remove();
+    }
+
+    function updatePeerCount() {
+      const count = 1 + peerMeta.size;
+      document.getElementById('peerCountTag').textContent = `${count} participant${count === 1 ? '' : 's'}`;
+    }
+
+    function appendChat(name, text) {
+      const el = document.createElement('div');
+      el.className = 'chat-msg';
+      el.innerHTML = `<strong>${escapeHtml(name)}</strong><div>${escapeHtml(text)}</div>`;
+      const log = document.getElementById('chatLog');
+      log.appendChild(el);
+      log.scrollTop = log.scrollHeight;
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    document.getElementById('micBtn').onclick = () => {
+      micOn = !micOn;
+      localStream?.getAudioTracks().forEach((t) => (t.enabled = micOn));
+      const b = document.getElementById('micBtn');
+      b.textContent = micOn ? 'Mic: ON' : 'Mic: OFF';
+      b.classList.toggle('on', micOn);
+      ws?.send(JSON.stringify({ type: 'rtc_media_state', micOn }));
+    };
+
+    document.getElementById('camBtn').onclick = () => {
+      camOn = !camOn;
+      localStream?.getVideoTracks().forEach((t) => (t.enabled = camOn));
+      const b = document.getElementById('camBtn');
+      b.textContent = camOn ? 'Cam: ON' : 'Cam: OFF';
+      b.classList.toggle('on', camOn);
+      ws?.send(JSON.stringify({ type: 'rtc_media_state', camOn }));
+    };
+
+    document.getElementById('handBtn').onclick = () => {
+      handRaised = !handRaised;
+      document.getElementById('handBtn').classList.toggle('on', handRaised);
+      ws?.send(JSON.stringify({ type: 'rtc_media_state', handRaised }));
+    };
+
+    document.getElementById('shareBtn').onclick = async () => {
+      try {
+        const scr = await navigator.mediaDevices.getDisplayMedia({ video: true });
+        const screenTrack = scr.getVideoTracks()[0];
+        for (const pc of pcs.values()) {
+          const sender = pc.getSenders().find((s) => s.track && s.track.kind === 'video');
+          if (sender) sender.replaceTrack(screenTrack);
+        }
+        document.getElementById('localVideo').srcObject = scr;
+        screenTrack.onended = () => {
+          const camTrack = localStream.getVideoTracks()[0];
+          for (const pc of pcs.values()) {
+            const sender = pc.getSenders().find((s) => s.track && s.track.kind === 'video');
+            if (sender && camTrack) sender.replaceTrack(camTrack);
+          }
+          document.getElementById('localVideo').srcObject = localStream;
+        };
+      } catch (_) {}
+    };
+
+    document.getElementById('muteAllBtn').onclick = () => {
+      ws?.send(JSON.stringify({ type: 'rtc_host_action', action: 'mute_all' }));
+    };
+
+    document.getElementById('sendChatBtn').onclick = () => {
+      const box = document.getElementById('chatBox');
+      if (!box.value.trim()) return;
+      ws?.send(JSON.stringify({ type: 'rtc_chat', text: box.value.trim() }));
+      box.value = '';
+    };
+    document.getElementById('chatBox').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') document.getElementById('sendChatBtn').click();
+    });
+    document.getElementById('leaveBtn').onclick = () => window.close();
+  </script>
+</body>
+</html>

@@ -11,6 +11,8 @@ object FrameLinkProtocol {
     const val BIN_PHONE_VIDEO: Byte = 0x01
     const val BIN_PHONE_AUDIO: Byte = 0x02
     const val BIN_DESKTOP_PREVIEW: Byte = 0x03
+    const val BIN_DESKTOP_AUDIO: Byte = 0x04
+    const val BIN_PHONE_SCREEN: Byte = 0x05
 
     data class BinaryPacket(
         val type: Byte,

@@ -1,6 +1,7 @@
 const { execFile, spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const EventEmitter = require('events');
 
 function findFfmpegBinary() {
   const candidates = [
@@ -31,10 +32,6 @@ function checkFfmpegAvailable() {
   });
 }
 
-/**
- * Transcodes or remuxes a captured recording buffer/file into the desired target format:
- * mp4 (H.264 + AAC faststart), mkv, webm (VP9 + Opus), or gif (optimized palette).
- */
 function exportRecording({
   inputPath,
   outputPath,
@@ -99,7 +96,6 @@ function exportRecording({
         outputPath
       );
     } else {
-      // webm
       if (scaleFilter) args.push('-vf', scaleFilter);
       args.push(
         '-c:v', 'libvpx-vp9',
@@ -130,8 +126,81 @@ function exportRecording({
   });
 }
 
+/**
+ * Streams live MediaRecorder chunks to any RTMP ingest server (YouTube, Twitch, Facebook, Custom).
+ */
+class LiveRtmpStreamer extends EventEmitter {
+  constructor() {
+    super();
+    this.proc = null;
+    this.active = false;
+  }
+
+  start({ rtmpUrl, streamKey, bitrateMbps = 6, fps = 30 }) {
+    this.stop();
+    const base = String(rtmpUrl || '').replace(/\/+$/, '');
+    const key = String(streamKey || '').replace(/^\/+/, '');
+    const target = key ? `${base}/${key}` : base;
+    if (!/^rtmps?:\/\//i.test(target)) {
+      throw new Error('RTMP URL must start with rtmp:// or rtmps://');
+    }
+
+    const bin = findFfmpegBinary();
+    const kbps = Math.round(bitrateMbps * 1000);
+    const args = [
+      '-re',
+      '-i', 'pipe:0',
+      '-c:v', 'libx264',
+      '-preset', 'veryfast',
+      '-tune', 'zerolatency',
+      '-pix_fmt', 'yuv420p',
+      '-g', String(Math.max(30, fps * 2)),
+      '-b:v', `${kbps}k`,
+      '-maxrate', `${kbps}k`,
+      '-bufsize', `${kbps * 2}k`,
+      '-c:a', 'aac',
+      '-b:a', '128k',
+      '-ar', '44100',
+      '-f', 'flv',
+      target
+    ];
+
+    this.proc = spawn(bin, args, { stdio: ['pipe', 'ignore', 'pipe'] });
+    this.active = true;
+
+    this.proc.stderr.on('data', (d) => {
+      this.emit('log', d.toString('utf8'));
+    });
+    this.proc.on('error', (err) => {
+      this.active = false;
+      this.emit('error', err);
+    });
+    this.proc.on('close', (code) => {
+      this.active = false;
+      this.emit('stopped', code);
+    });
+  }
+
+  writeChunk(buffer) {
+    if (!this.active || !this.proc || !this.proc.stdin || this.proc.stdin.destroyed) return;
+    try {
+      this.proc.stdin.write(Buffer.from(buffer));
+    } catch (_) {}
+  }
+
+  stop() {
+    this.active = false;
+    if (this.proc) {
+      try { this.proc.stdin.end(); } catch (_) {}
+      try { this.proc.kill('SIGTERM'); } catch (_) {}
+      this.proc = null;
+    }
+  }
+}
+
 module.exports = {
   findFfmpegBinary,
   checkFfmpegAvailable,
-  exportRecording
+  exportRecording,
+  LiveRtmpStreamer
 };

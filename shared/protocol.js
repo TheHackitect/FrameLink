@@ -15,6 +15,18 @@
   const BIN_PHONE_VIDEO = 0x01;
   const BIN_PHONE_AUDIO = 0x02;
   const BIN_DESKTOP_PREVIEW = 0x03;
+  const BIN_DESKTOP_AUDIO = 0x04;
+  const BIN_PHONE_SCREEN = 0x05;
+
+  const DEVELOPER_CREDITS = {
+    appName: 'FrameLink Studio',
+    version: '2.0.0',
+    company: 'TheHackitect Solutions Limited',
+    shortCompany: 'TSL',
+    website: 'https://tslweb.site',
+    developer: 'Kolawole Marvellous Olaoluwa (Thehackitect)',
+    github: 'https://github.com/TheHackitect/FrameLink'
+  };
 
   const QUALITY_PRESETS = {
     ultra_4k: {
@@ -56,6 +68,7 @@
   };
 
   const CAM_SHAPES = ['circle', 'rounded', 'rect', 'portrait'];
+  const CAM_FIT_MODES = ['contain', 'cover'];
   const TITLE_TEMPLATES = ['glass_pill', 'broadcast_bar', 'neon_badge', 'minimal'];
   const OUTPUT_FORMATS = ['mp4', 'webm', 'mkv', 'gif'];
 
@@ -67,7 +80,7 @@
         fps: 0,
         droppedFrames: 0,
         autoStopMinutes: 0,
-        captureMode: 'screen', // 'screen' | 'window' | 'region' | 'camera_only'
+        captureMode: 'screen', // 'screen' | 'window' | 'region' | 'camera_only' | 'phone_screen'
         sourceId: null,
         sourceName: 'Primary Display',
         region: { x: 0.1, y: 0.1, w: 0.8, h: 0.8, lockedRatio: null }
@@ -95,11 +108,12 @@
         enabled: true,
         source: 'phone', // 'phone' | 'local'
         localDeviceId: '',
-        x: 0.74,
-        y: 0.66,
-        w: 0.22,
-        h: 0.28,
+        x: 0.72,
+        y: 0.62,
+        w: 0.24,
+        h: 0.30,
         shape: 'rounded',
+        fitMode: 'contain',
         borderWidth: 3,
         borderColor: '#00E5FF',
         shadow: true,
@@ -114,7 +128,7 @@
       logo: {
         enabled: false,
         dataUrl: '',
-        name: 'FrameLink Badge',
+        name: 'TSL Studio Badge',
         x: 0.025,
         y: 0.035,
         w: 0.12,
@@ -125,11 +139,11 @@
       title: {
         enabled: false,
         text: 'LIVE STUDIO SESSION',
-        subtitle: 'Recorded with FrameLink',
+        subtitle: 'Powered by TheHackitect Solutions Limited',
         template: 'glass_pill',
         x: 0.03,
         y: 0.84,
-        w: 0.34,
+        w: 0.38,
         h: 0.11,
         fontSize: 24,
         textColor: '#FFFFFF',
@@ -152,7 +166,25 @@
         torch: false,
         battery: null,
         latencyMs: 0,
-        previewStreamEnabled: true
+        previewStreamEnabled: true,
+        screenCasting: false,
+        desktopAudioToPhone: false
+      },
+      stream: {
+        live: false,
+        platform: 'youtube',
+        rtmpUrl: 'rtmp://a.rtmp.youtube.com/live2',
+        streamKey: '',
+        startedAt: 0
+      },
+      projector: {
+        active: false,
+        displayId: null
+      },
+      conference: {
+        active: false,
+        roomId: 'tsl-studio',
+        participantCount: 0
       }
     };
   }
@@ -229,6 +261,7 @@
       if (c.source === 'phone' || c.source === 'local') next.camera.source = c.source;
       if (c.localDeviceId !== undefined) next.camera.localDeviceId = String(c.localDeviceId);
       if (c.shape && CAM_SHAPES.includes(c.shape)) next.camera.shape = c.shape;
+      if (c.fitMode && CAM_FIT_MODES.includes(c.fitMode)) next.camera.fitMode = c.fitMode;
       if (c.borderWidth !== undefined) next.camera.borderWidth = clamp(Number(c.borderWidth), 0, 20);
       if (c.borderColor !== undefined) next.camera.borderColor = String(c.borderColor);
       if (c.shadow !== undefined) next.camera.shadow = Boolean(c.shadow);
@@ -298,14 +331,30 @@
       Object.assign(next.phone, patch.phone);
     }
 
+    if (patch.stream && typeof patch.stream === 'object') {
+      if (patch.stream.live !== undefined) next.stream.live = Boolean(patch.stream.live);
+      if (patch.stream.platform !== undefined) next.stream.platform = String(patch.stream.platform);
+      if (patch.stream.rtmpUrl !== undefined) next.stream.rtmpUrl = String(patch.stream.rtmpUrl).slice(0, 300);
+      if (patch.stream.streamKey !== undefined) next.stream.streamKey = String(patch.stream.streamKey).slice(0, 200);
+      if (patch.stream.startedAt !== undefined) next.stream.startedAt = Number(patch.stream.startedAt) || 0;
+    }
+
+    if (patch.projector && typeof patch.projector === 'object') {
+      if (patch.projector.active !== undefined) next.projector.active = Boolean(patch.projector.active);
+      if (patch.projector.displayId !== undefined) next.projector.displayId = patch.projector.displayId;
+    }
+
+    if (patch.conference && typeof patch.conference === 'object') {
+      if (patch.conference.active !== undefined) next.conference.active = Boolean(patch.conference.active);
+      if (patch.conference.roomId !== undefined) next.conference.roomId = String(patch.conference.roomId).slice(0, 48);
+      if (patch.conference.participantCount !== undefined) {
+        next.conference.participantCount = clamp(Number(patch.conference.participantCount), 0, 50);
+      }
+    }
+
     return next;
   }
 
-  /**
-   * Encodes binary frames with a compact 5-byte header:
-   * [0]   type byte (0x01 phone video, 0x02 phone audio, 0x03 desktop preview)
-   * [1..4] uint32 big-endian timestamp/sequence (low 32 bits)
-   */
   function encodeBinaryPacket(typeByte, payloadBytes, timestampMs = Date.now()) {
     const payload = payloadBytes instanceof Uint8Array ? payloadBytes : new Uint8Array(payloadBytes);
     const out = new Uint8Array(5 + payload.byteLength);
@@ -338,8 +387,12 @@
     BIN_PHONE_VIDEO,
     BIN_PHONE_AUDIO,
     BIN_DESKTOP_PREVIEW,
+    BIN_DESKTOP_AUDIO,
+    BIN_PHONE_SCREEN,
+    DEVELOPER_CREDITS,
     QUALITY_PRESETS,
     CAM_SHAPES,
+    CAM_FIT_MODES,
     TITLE_TEMPLATES,
     OUTPUT_FORMATS,
     createDefaultState,

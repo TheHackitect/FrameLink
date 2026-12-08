@@ -9,21 +9,17 @@
     <!-- Header -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="56dp"
+        android:layout_height="58dp"
         android:background="@color/bg_panel"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingHorizontal="14dp">
 
-        <TextView
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:background="@color/cyan"
-            android:gravity="center"
-            android:text="FL"
-            android:textColor="#071018"
-            android:textSize="13sp"
-            android:textStyle="bold" />
+        <ImageView
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:contentDescription="TheHackitect Solutions Limited"
+            android:src="@drawable/tsl_logo" />
 
         <LinearLayout
             android:layout_width="0dp"
@@ -51,12 +47,14 @@
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnDisconnect"
-            style="@style/Widget.Material3.Button.TextButton"
+            style="@style/Widget.Material3.Button.OutlinedButton"
             android:layout_width="wrap_content"
             android:layout_height="36dp"
             android:text="Disconnect"
             android:textColor="@color/red"
-            android:visibility="gone" />
+            android:visibility="gone"
+            app:strokeColor="@color/red"
+            app:strokeWidth="1dp" />
     </LinearLayout>
 
     <!-- CONNECT PANEL -->
@@ -69,8 +67,7 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:spacing="12dp">
+            android:orientation="vertical">
 
             <com.google.android.material.card.MaterialCardView
                 android:layout_width="match_parent"
@@ -100,7 +97,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
                         android:layout_marginBottom="14dp"
-                        android:text="Connect your phone and PC to the same Wi-Fi network for wireless camera, mic &amp; remote studio control."
+                        android:text="Connect your phone and PC on the same Wi-Fi or phone hotspot for HD wireless camera, screen casting, live streaming, and downloads."
                         android:textColor="@color/text_muted"
                         android:textSize="12sp" />
 
@@ -150,10 +147,12 @@
                             android:id="@+id/btnDiscover"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="wrap_content"
-                            android:layout_height="34dp"
+                            android:layout_height="36dp"
                             android:text="Scan LAN"
                             android:textColor="@color/cyan"
-                            android:textSize="12sp" />
+                            android:textSize="12sp"
+                            app:strokeColor="@color/cyan"
+                            app:strokeWidth="1dp" />
                     </LinearLayout>
 
                     <LinearLayout
@@ -168,7 +167,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="6dp"
-                        android:text="Tap Scan LAN to auto-detect desktops running FrameLink Studio."
+                        android:text="Tap Scan LAN to detect desktops running FrameLink Studio."
                         android:textColor="@color/text_muted"
                         android:textSize="12sp" />
                 </LinearLayout>
@@ -177,6 +176,7 @@
             <com.google.android.material.card.MaterialCardView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginBottom="16dp"
                 app:cardBackgroundColor="@color/bg_card"
                 app:cardCornerRadius="14dp"
                 app:strokeColor="#22FFFFFF"
@@ -208,7 +208,7 @@
                             android:layout_height="44dp"
                             android:layout_weight="2"
                             android:background="@color/bg_root"
-                            android:hint="192.168.1.50"
+                            android:hint="10.117.34.220"
                             android:inputType="text"
                             android:paddingHorizontal="10dp"
                             android:textColor="@color/text_primary"
@@ -237,10 +237,21 @@
                         android:layout_marginTop="10dp"
                         android:text="Connect"
                         android:textColor="@color/text_primary"
-                        app:backgroundTint="#1E293B"
-                        app:cornerRadius="10dp" />
+                        app:backgroundTint="@color/btn_surface"
+                        app:cornerRadius="10dp"
+                        app:strokeColor="@color/btn_stroke"
+                        app:strokeWidth="1dp" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:paddingVertical="8dp"
+                android:text="Built by TheHackitect Solutions Limited (tslweb.site)\nKolawole Marvellous Olaoluwa (Thehackitect)"
+                android:textColor="@color/text_muted"
+                android:textSize="11.5sp" />
         </LinearLayout>
     </ScrollView>
 
@@ -263,7 +274,6 @@
                 android:layout_height="195dp"
                 android:orientation="horizontal">
 
-                <!-- Phone Camera Preview -->
                 <FrameLayout
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
@@ -280,7 +290,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_margin="6dp"
-                        android:background="#AA090C12"
+                        android:background="#BB090C12"
                         android:paddingHorizontal="6dp"
                         android:paddingVertical="2dp"
                         android:text="YOUR CAM"
@@ -289,7 +299,6 @@
                         android:textStyle="bold" />
                 </FrameLayout>
 
-                <!-- Interactive Desktop Touchpad -->
                 <FrameLayout
                     android:id="@+id/stageTouchpad"
                     android:layout_width="0dp"
@@ -314,7 +323,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_margin="6dp"
-                        android:background="#AA090C12"
+                        android:background="#BB090C12"
                         android:paddingHorizontal="6dp"
                         android:paddingVertical="2dp"
                         android:text="DRAG CAM POSITION"
@@ -351,8 +360,10 @@
                     android:layout_weight="1"
                     android:text="Pause"
                     android:textColor="@color/text_primary"
-                    app:backgroundTint="@color/bg_card"
-                    app:cornerRadius="24dp" />
+                    app:backgroundTint="@color/btn_surface"
+                    app:cornerRadius="24dp"
+                    app:strokeColor="@color/btn_stroke"
+                    app:strokeWidth="1dp" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnSnapshot"
@@ -362,8 +373,56 @@
                     android:layout_weight="1"
                     android:text="Snap"
                     android:textColor="@color/cyan"
-                    app:backgroundTint="@color/bg_card"
-                    app:cornerRadius="24dp" />
+                    app:backgroundTint="@color/btn_surface"
+                    app:cornerRadius="24dp"
+                    app:strokeColor="@color/cyan"
+                    app:strokeWidth="1dp" />
+            </LinearLayout>
+
+            <!-- Casting, Projector & Conference Actions -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnCastScreen"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:text="Cast Screen"
+                    android:textColor="@color/text_primary"
+                    android:textSize="11.5sp"
+                    app:backgroundTint="@color/btn_surface"
+                    app:strokeColor="@color/btn_stroke"
+                    app:strokeWidth="1dp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnProjector"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:text="Projector"
+                    android:textColor="@color/text_primary"
+                    android:textSize="11.5sp"
+                    app:backgroundTint="@color/btn_surface"
+                    app:strokeColor="@color/btn_stroke"
+                    app:strokeWidth="1dp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnConference"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:text="Conference"
+                    android:textColor="@color/cyan"
+                    android:textSize="11.5sp"
+                    app:backgroundTint="@color/btn_surface"
+                    app:strokeColor="@color/cyan"
+                    app:strokeWidth="1dp" />
             </LinearLayout>
 
             <!-- Camera Hardware Controls -->
@@ -372,7 +431,9 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
                 app:cardBackgroundColor="@color/bg_card"
-                app:cardCornerRadius="14dp">
+                app:cardCornerRadius="14dp"
+                app:strokeColor="#22FFFFFF"
+                app:strokeWidth="1dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -397,32 +458,40 @@
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnFlipLens"
                             android:layout_width="0dp"
-                            android:layout_height="38dp"
+                            android:layout_height="40dp"
                             android:layout_weight="1"
                             android:text="Flip Lens"
+                            android:textColor="@color/text_primary"
                             android:textSize="12sp"
-                            app:backgroundTint="#1E293B" />
+                            app:backgroundTint="@color/btn_surface"
+                            app:strokeColor="@color/btn_stroke"
+                            app:strokeWidth="1dp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnTorch"
                             android:layout_width="0dp"
-                            android:layout_height="38dp"
+                            android:layout_height="40dp"
                             android:layout_marginStart="6dp"
                             android:layout_weight="1"
                             android:text="Torch"
+                            android:textColor="@color/text_primary"
                             android:textSize="12sp"
-                            app:backgroundTint="#1E293B" />
+                            app:backgroundTint="@color/btn_surface"
+                            app:strokeColor="@color/btn_stroke"
+                            app:strokeWidth="1dp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnPhoneMicMute"
                             android:layout_width="0dp"
-                            android:layout_height="38dp"
+                            android:layout_height="40dp"
                             android:layout_marginStart="6dp"
                             android:layout_weight="1"
                             android:text="Mic: ON"
                             android:textColor="@color/green"
                             android:textSize="12sp"
-                            app:backgroundTint="#1E293B" />
+                            app:backgroundTint="@color/btn_surface"
+                            app:strokeColor="@color/green"
+                            app:strokeWidth="1dp" />
                     </LinearLayout>
 
                     <TextView
@@ -438,7 +507,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:max="55"
-                        android:progress="12" />
+                        android:progress="14" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -449,41 +518,57 @@
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnShapeCircle"
                             android:layout_width="0dp"
-                            android:layout_height="36dp"
+                            android:layout_height="38dp"
                             android:layout_weight="1"
+                            android:paddingHorizontal="4dp"
                             android:text="Circle"
+                            android:textColor="@color/text_primary"
                             android:textSize="11sp"
-                            app:backgroundTint="#1E293B" />
+                            app:backgroundTint="@color/btn_surface"
+                            app:strokeColor="@color/btn_stroke"
+                            app:strokeWidth="1dp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnShapeRounded"
                             android:layout_width="0dp"
-                            android:layout_height="36dp"
+                            android:layout_height="38dp"
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
+                            android:paddingHorizontal="4dp"
                             android:text="Round"
+                            android:textColor="@color/text_primary"
                             android:textSize="11sp"
-                            app:backgroundTint="#1E293B" />
+                            app:backgroundTint="@color/btn_surface"
+                            app:strokeColor="@color/btn_stroke"
+                            app:strokeWidth="1dp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnShapeRect"
                             android:layout_width="0dp"
-                            android:layout_height="36dp"
+                            android:layout_height="38dp"
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
+                            android:paddingHorizontal="4dp"
                             android:text="Rect"
+                            android:textColor="@color/text_primary"
                             android:textSize="11sp"
-                            app:backgroundTint="#1E293B" />
+                            app:backgroundTint="@color/btn_surface"
+                            app:strokeColor="@color/btn_stroke"
+                            app:strokeWidth="1dp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnShapePortrait"
                             android:layout_width="0dp"
-                            android:layout_height="36dp"
+                            android:layout_height="38dp"
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
+                            android:paddingHorizontal="4dp"
                             android:text="9:16"
+                            android:textColor="@color/text_primary"
                             android:textSize="11sp"
-                            app:backgroundTint="#1E293B" />
+                            app:backgroundTint="@color/btn_surface"
+                            app:strokeColor="@color/btn_stroke"
+                            app:strokeWidth="1dp" />
                     </LinearLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
@@ -494,7 +579,9 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
                 app:cardBackgroundColor="@color/bg_card"
-                app:cardCornerRadius="14dp">
+                app:cardCornerRadius="14dp"
+                app:strokeColor="#22FFFFFF"
+                app:strokeWidth="1dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -505,7 +592,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="OVERLAYS &amp; STUDIO"
+                        android:text="OVERLAYS &amp; AUDIO"
                         android:textColor="@color/text_muted"
                         android:textSize="11sp"
                         android:textStyle="bold" />
@@ -519,31 +606,43 @@
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnToggleCam"
                             android:layout_width="0dp"
-                            android:layout_height="38dp"
+                            android:layout_height="40dp"
                             android:layout_weight="1"
+                            android:paddingHorizontal="4dp"
                             android:text="Cam: ON"
+                            android:textColor="@color/text_primary"
                             android:textSize="11sp"
-                            app:backgroundTint="#1E293B" />
+                            app:backgroundTint="@color/btn_surface"
+                            app:strokeColor="@color/btn_stroke"
+                            app:strokeWidth="1dp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnToggleLogo"
                             android:layout_width="0dp"
-                            android:layout_height="38dp"
+                            android:layout_height="40dp"
                             android:layout_marginStart="6dp"
                             android:layout_weight="1"
+                            android:paddingHorizontal="4dp"
                             android:text="Logo: OFF"
+                            android:textColor="@color/text_primary"
                             android:textSize="11sp"
-                            app:backgroundTint="#1E293B" />
+                            app:backgroundTint="@color/btn_surface"
+                            app:strokeColor="@color/btn_stroke"
+                            app:strokeWidth="1dp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnToggleTitle"
                             android:layout_width="0dp"
-                            android:layout_height="38dp"
+                            android:layout_height="40dp"
                             android:layout_marginStart="6dp"
                             android:layout_weight="1"
+                            android:paddingHorizontal="4dp"
                             android:text="Title: OFF"
+                            android:textColor="@color/text_primary"
                             android:textSize="11sp"
-                            app:backgroundTint="#1E293B" />
+                            app:backgroundTint="@color/btn_surface"
+                            app:strokeColor="@color/btn_stroke"
+                            app:strokeWidth="1dp" />
                     </LinearLayout>
 
                     <LinearLayout
@@ -571,6 +670,7 @@
                             android:layout_marginStart="8dp"
                             android:text="Set"
                             android:textColor="#071018"
+                            android:textStyle="bold"
                             app:backgroundTint="@color/cyan" />
                     </LinearLayout>
 
@@ -588,6 +688,59 @@
                         android:layout_height="wrap_content"
                         android:max="150"
                         android:progress="90" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <!-- Desktop Recordings Explorer & Download to Phone -->
+            <com.google.android.material.card.MaterialCardView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:layout_marginBottom="16dp"
+                app:cardBackgroundColor="@color/bg_card"
+                app:cardCornerRadius="14dp"
+                app:strokeColor="#22FFFFFF"
+                app:strokeWidth="1dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="12dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="RECORDINGS ON PC (DOWNLOAD TO PHONE)"
+                            android:textColor="@color/text_muted"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnRefreshMedia"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:text="Refresh"
+                            android:textColor="@color/cyan"
+                            android:textSize="11sp"
+                            app:backgroundTint="@color/btn_surface"
+                            app:strokeColor="@color/cyan"
+                            app:strokeWidth="1dp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/mediaListContainer"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="vertical" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
         </LinearLayout>

@@ -1,77 +1,43 @@
-# FrameLink Studio
+# FrameLink Studio v2.0.0
 
-**FrameLink Studio** is a high-efficiency, cross-platform screen recording suite (Windows, Linux, macOS) paired with a native **Android Wi-Fi Camera & Remote Studio App** (plus instant mobile web companion).
+**FrameLink Studio** is a high-efficiency, cross-platform screen recording, live streaming, fullscreen projection, video conferencing, and wireless mobile camera/casting suite — engineered by **TheHackitect Solutions Limited (TSL)** (`https://tslweb.site`).
 
-Built to combine Bandicam-style capture flexibility with interactive wireless phone camera & overlay control over LAN Wi-Fi.
+**Developer & Architect**: **Kolawole Marvellous Olaoluwa (Thehackitect)** — Founder & CEO, [TheHackitect Solutions Limited](https://tslweb.site).
 
 ---
 
-## Key Features
+## Core Capabilities
 
 ### Desktop Studio (`desktop/`)
-- **Flexible Capture Targets**: Full Multi-Monitor Display selection, Specific Application Window capture, Bandicam-style **Interactive Region Picker** (with `16:9`, `9:16`, `1:1` presets), and **Phone Camera-Only** mode.
-- **Interactive Stage & Real-Time GPU Compositor**:
-  - Drag and resize **Camera**, **Logo/Watermark**, and **Title / Lower-Third** overlays directly on the live preview stage with magnetic center snap guides.
-  - Selection handles and guides are isolated to the preview UI and never leak into the recorded output stream.
-- **Wi-Fi Phone Camera Overlay**:
-  - Instant pairing via **QR Code**, **UDP LAN Auto-Discovery**, or manual `IP:Port`.
-  - Shapes: **Circle**, **Rounded**, **Rectangle**, **Portrait (9:16)**.
-  - Live **Chroma Key (Green/Blue Screen)** removal, zoom, mirror flip, border thickness & color, drop shadow, and opacity.
-  - Supports switching to a local USB webcam anytime.
-- **Bandicam-Class Power Tools**:
-  - **Live Drawing & Annotations**: Freehand Pen, Arrow, Highlighter, and Box directly on the live recording.
-  - **Mouse Cursor Halo & Click Ripple** effects tracked globally across displays.
-  - **Audio Studio Mixer**: Mixes System Loopback Audio, Local Microphone, and Wi-Fi Phone Microphone with independent gain sliders, mute toggles, dynamics compressor, and real-time VU meters.
-  - **Auto-Stop Timer** & **Global Hotkeys**: `F9` Record/Stop, `F10` Pause/Resume, `F11` Snapshot, `F8` Toggle Camera, `F7` Pen Mode.
-  - **Flexible Encoding & Built-in Library**: Export **MP4 (H.264/AAC)**, **WebM (VP9/Opus)**, **MKV**, or **Animated GIF** via FFmpeg, plus built-in Recordings Library.
+- **Multi-Target Screen Capture**: Multi-monitor Display picker, Specific Application Window capture, Bandicam-style **Interactive Region Picker** (`16:9`, `9:16`, `1:1` presets), **Phone Screen Cast** (`MediaProjection`), and **Phone Camera-Only** mode.
+- **Interactive GPU Compositor**:
+  - Drag and resize **Camera**, **Logo/Watermark** (including transparent TSL branding), and **Title/Lower-Third** overlays directly on the live preview stage with magnetic center snap guides.
+  - Camera overlay framing modes (`Fit Full View` to preserve crisp full FOV without over-zooming, or `Fill Box`), shapes (`Circle`, `Round`, `Rect`, `9:16`), chroma key (green/blue screen), zoom, mirror, and border styling.
+  - Bandicam-style **Live Drawing Tools** (Pen, Arrow, Box, Highlighter), **Global Mouse Cursor Halo & Click Ripples**, **Auto-Stop Timer**, and **Global Hotkeys** (`F9`, `F10`, `F11`, `F8`, `F7`).
+- **RTMP Live Streaming**: Broadcast directly to **YouTube Live**, **Twitch**, **Facebook Live**, **Kick**, or any custom RTMP/RTMPS ingest via FFmpeg zero-latency H.264/AAC encoding.
+- **Fullscreen Projector Output**: Launch a dedicated borderless fullscreen stage mirror on any connected secondary monitor or projector (`ESC` to exit).
+- **WebRTC Video Conferencing Room (`/room`)**: Multi-participant LAN/web video conference room with camera/mic toggles, screen sharing, raise hand, live room chat, and host controls (Mute All / Kick).
+- **Audio Studio Mixer**: Real-time mixing of Desktop System Audio, Local Microphone, and Wi-Fi Phone PCM16 audio + optional Desktop-to-Phone audio casting.
 
 ### Mobile Companion App (`mobile-android/`)
-- **Zero-Friction Pairing**: Built-in ZXing QR scanner + UDP LAN broadcast discovery (`port 47890`).
-- **Low-Latency Camera & Mic Streamer**: CameraX front/back lens switching, torch control, and 16kHz PCM mic streaming over binary WebSocket (`port 47891`).
-- **Interactive Touchpad Remote**: Live desktop preview streamed back to your phone — drag your finger on your phone screen to reposition the desktop camera overlay, resize it, switch shapes, edit live title text, toggle logo/title/camera, adjust mic gain, and trigger Record/Pause/Snapshot remotely.
-- **Mobile Web Companion Fallback**: Served automatically by the desktop app at `http://<desktop-ip>:47891/companion`.
+- **Play Store Ready (`v2.0.0`, targetSdk 35)**: Minified/shrunk R8 release `.aab` and signed `.apk`, scoped `network_security_config.xml`, `allowBackup="false"`, and high-contrast Material 3 dark controls.
+- **HD Camera Streaming**: CameraX 720p `ResolutionSelector` with stride-safe `toBitmap()` pipeline, front/back lens flip, torch toggle, and 16kHz PCM mic streaming.
+- **Mobile Screen Casting**: Foreground `MediaProjection` screen cast streaming your phone display straight to FrameLink Desktop.
+- **Recordings Explorer & Downloader**: Browse recordings & snapshots stored on your PC and download them directly to `Downloads/FrameLink` via `DownloadManager`.
+- **Interactive Touchpad Remote**: Live desktop stage preview with finger-drag camera positioning, size/shape controls, title editing, projector/conference launchers, and Record/Pause/Snapshot triggers.
 
 ---
 
-## Project Structure
+## Automated Tests & Building
 
-```
-FrameLink/
-├── shared/protocol.js          # Shared state schema, clamping, presets & binary packet framing
-├── desktop/                    # Electron Desktop Studio (Windows, Linux, macOS)
-│   ├── src/main/               # Main process, Wi-Fi server, UDP discovery, FFmpeg exporter
-│   └── src/renderer/           # Dark studio UI, 60fps compositor, Web Audio mixer
-├── mobile-android/             # Native Kotlin + CameraX Android companion app
-└── tests/run-all.js            # Automated unit + Wi-Fi/WS/UDP + FFmpeg integration tests
-```
-
----
-
-## Development & Building
-
-### Run Automated Tests
 ```bash
 cd desktop
 npm install
 npm test
+xvfb-run -a node ../tests/smoke-electron.js
 ```
 
-### Run Desktop Studio in Dev Mode
-```bash
-cd desktop
-npm start
-```
-
-### Build Desktop Installers
-```bash
-cd desktop
-npm run build:win    # Windows NSIS installer & Portable .exe
-npm run build:linux  # Linux AppImage & .deb
-npm run build:mac    # macOS Universal .dmg
-```
-
-### Build Android APK
 ```bash
 cd mobile-android
-./gradlew test assembleRelease   # or assembleDebug
+./gradlew test assembleRelease bundleRelease
 ```

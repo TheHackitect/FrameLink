@@ -7,7 +7,6 @@ const EventEmitter = require('events');
 const { WebSocketServer, WebSocket } = require('ws');
 const QRCode = require('qrcode');
 
-// Load shared protocol from either repo path or packaged resources path
 let Protocol;
 try {
   Protocol = require(path.resolve(__dirname, '../../../shared/protocol.js'));
@@ -27,14 +26,21 @@ function getLocalIPv4Addresses() {
       const familyV4 = net.family === 'IPv4' || net.family === 4;
       if (familyV4 && !net.internal) {
         let score = 0;
-        if (net.address.startsWith('192.168.') || net.address.startsWith('10.') || /^172\.(1[6-9]|2\d|3[0-1])\./.test(net.address)) {
+        if (
+          net.address.startsWith('192.168.') ||
+          net.address.startsWith('10.') ||
+          /^172\.(1[6-9]|2\d|3[0-1])\./.test(net.address)
+        ) {
           score += 30;
         }
         if (wifiRe.test(name)) score += 60;
         else if (wiredRe.test(name)) score += 40;
 
-        // Strongly deprioritize virtual adapters (e.g., VirtualBox 192.168.56.x, WSL, Hyper-V)
-        if (virtualRe.test(name) || net.address.startsWith('192.168.56.') || net.address.startsWith('169.254.')) {
+        if (
+          virtualRe.test(name) ||
+          net.address.startsWith('192.168.56.') ||
+          net.address.startsWith('169.254.')
+        ) {
           score -= 120;
         }
         candidates.push({ iface: name, address: net.address, score });
@@ -45,6 +51,16 @@ function getLocalIPv4Addresses() {
   return candidates;
 }
 
+const MIME_MAP = {
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.gif': 'image/gif',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg'
+};
+
 class WifiStudioServer extends EventEmitter {
   constructor(options = {}) {
     super();
@@ -52,14 +68,18 @@ class WifiStudioServer extends EventEmitter {
     this.udpPort = options.udpPort ?? Protocol.UDP_DISCOVERY_PORT;
     this.hostName = options.hostName || os.hostname();
     this.state = options.initialState || Protocol.createDefaultState();
+    this.getOutputDir = options.getOutputDir || (() => path.join(os.homedir(), 'Videos', 'FrameLink'));
     this.companionHtmlPath =
       options.companionHtmlPath || path.resolve(__dirname, '../renderer/companion.html');
+    this.conferenceHtmlPath =
+      options.conferenceHtmlPath || path.resolve(__dirname, '../renderer/conference.html');
 
     this.httpServer = null;
     this.wss = null;
     this.udpSocket = null;
     this.clients = new Set();
     this.phoneClients = new Set();
+    this.roomPeers = new Map(); // peerId -> { ws, name, roomId, isHost, micOn, camOn }
     this.started = false;
     this.lastPreviewBroadcast = 0;
     this.preferredIp = null;
@@ -75,6 +95,7 @@ class WifiStudioServer extends EventEmitter {
       (this.preferredIp && addrs.find((a) => a.address === this.preferredIp)) || addrs[0];
     const primaryIp = chosen ? chosen.address : '127.0.0.1';
     const actualPort = this.httpServer ? this.httpServer.address().port : this.wsPort;
+    const roomId = this.state?.conference?.roomId || 'tsl-studio';
     return {
       hostName: this.hostName,
       ip: primaryIp,
@@ -83,13 +104,15 @@ class WifiStudioServer extends EventEmitter {
       port: actualPort,
       wsUrl: `ws://${primaryIp}:${actualPort}`,
       companionUrl: `http://${primaryIp}:${actualPort}/companion`,
+      conferenceUrl: `http://${primaryIp}:${actualPort}/room?id=${encodeURIComponent(roomId)}`,
       pairingPayload: JSON.stringify({
         app: 'FrameLink',
-        v: 1,
+        v: 2,
         host: this.hostName,
         ip: primaryIp,
         ips: addrs.map((a) => a.address),
-        port: actualPort
+        port: actualPort,
+        roomId
       })
     };
   }
@@ -106,21 +129,13 @@ class WifiStudioServer extends EventEmitter {
 
   updateState(patch, source = 'desktop') {
     this.state = Protocol.applyStatePatch(this.state, patch);
-    this.broadcastJson(
-      {
-        type: 'state_sync',
-        source,
-        state: this.state
-      },
-      null
-    );
+    this.broadcastJson({ type: 'state_sync', source, state: this.state }, null);
     this.emit('state-changed', this.state, source);
     return this.state;
   }
 
-  setStateDirect(nextState) {
-    this.state = nextState;
-    this.broadcastJson({ type: 'state_sync', source: 'desktop', state: this.state });
+  notifyMediaUpdated() {
+    this.broadcastJson({ type: 'media_updated', items: this._listMediaItems() });
   }
 
   broadcastJson(obj, excludeWs = null) {
@@ -135,15 +150,10 @@ class WifiStudioServer extends EventEmitter {
   broadcastDesktopPreview(jpegBuffer) {
     if (!this.state.phone.previewStreamEnabled || this.phoneClients.size === 0) return;
     const now = Date.now();
-    // Cap desktop-to-phone preview at ~12 FPS to preserve Wi-Fi bandwidth for incoming camera video
-    if (now - this.lastPreviewBroadcast < 80) return;
+    if (now - this.lastPreviewBroadcast < 65) return;
     this.lastPreviewBroadcast = now;
 
-    const packet = Protocol.encodeBinaryPacket(
-      Protocol.BIN_DESKTOP_PREVIEW,
-      jpegBuffer,
-      now
-    );
+    const packet = Protocol.encodeBinaryPacket(Protocol.BIN_DESKTOP_PREVIEW, jpegBuffer, now);
     for (const client of this.phoneClients) {
       if (client.readyState === WebSocket.OPEN && client.bufferedAmount < 512 * 1024) {
         client.send(packet, { binary: true });
@@ -151,20 +161,130 @@ class WifiStudioServer extends EventEmitter {
     }
   }
 
+  broadcastDesktopAudio(pcmBuffer) {
+    if (!this.state.phone.desktopAudioToPhone || this.phoneClients.size === 0) return;
+    const packet = Protocol.encodeBinaryPacket(Protocol.BIN_DESKTOP_AUDIO, pcmBuffer, Date.now());
+    for (const client of this.phoneClients) {
+      if (client.readyState === WebSocket.OPEN && client.bufferedAmount < 256 * 1024) {
+        client.send(packet, { binary: true });
+      }
+    }
+  }
+
+  _listMediaItems() {
+    const dir = this.getOutputDir();
+    if (!dir || !fs.existsSync(dir)) return [];
+    const allowed = new Set(Object.keys(MIME_MAP));
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isFile() && allowed.has(path.extname(e.name).toLowerCase()))
+      .map((e) => {
+        const fullPath = path.join(dir, e.name);
+        const stat = fs.statSync(fullPath);
+        const ext = path.extname(e.name).toLowerCase().slice(1);
+        return {
+          name: e.name,
+          ext,
+          kind: ['png', 'jpg', 'jpeg'].includes(ext) ? 'image' : 'video',
+          sizeBytes: stat.size,
+          createdAt: stat.mtimeMs,
+          downloadPath: `/api/media/download/${encodeURIComponent(e.name)}`
+        };
+      })
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  _serveMediaDownload(req, res, rawName, forceDownload) {
+    const safeName = path.basename(decodeURIComponent(rawName || ''));
+    if (!safeName || safeName.includes('..')) {
+      res.writeHead(400);
+      res.end('Invalid filename');
+      return;
+    }
+    const dir = path.resolve(this.getOutputDir());
+    const target = path.resolve(dir, safeName);
+    if (!target.startsWith(dir + path.sep) || !fs.existsSync(target)) {
+      res.writeHead(404);
+      res.end('File not found');
+      return;
+    }
+
+    const stat = fs.statSync(target);
+    const ext = path.extname(safeName).toLowerCase();
+    const contentType = MIME_MAP[ext] || 'application/octet-stream';
+    const headers = {
+      'Content-Type': contentType,
+      'Accept-Ranges': 'bytes',
+      'Access-Control-Allow-Origin': '*'
+    };
+    if (forceDownload) {
+      headers['Content-Disposition'] = `attachment; filename="${safeName.replace(/"/g, '')}"`;
+    }
+
+    const range = req.headers.range;
+    if (range) {
+      const m = /^bytes=(\d+)-(\d*)$/.exec(range);
+      if (m) {
+        const start = Number(m[1]);
+        const end = m[2] ? Math.min(Number(m[2]), stat.size - 1) : stat.size - 1;
+        if (start >= stat.size || start > end) {
+          res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+          res.end();
+          return;
+        }
+        res.writeHead(206, {
+          ...headers,
+          'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+          'Content-Length': end - start + 1
+        });
+        fs.createReadStream(target, { start, end }).pipe(res);
+        return;
+      }
+    }
+
+    res.writeHead(200, { ...headers, 'Content-Length': stat.size });
+    fs.createReadStream(target).pipe(res);
+  }
+
   async start() {
     if (this.started) return this.getConnectionInfo();
 
     this.httpServer = http.createServer((req, res) => {
-      if (req.url === '/health' || req.url === '/info') {
+      const urlObj = new URL(req.url, 'http://localhost');
+      const pathname = urlObj.pathname;
+
+      if (pathname === '/health' || pathname === '/info') {
         res.writeHead(200, {
           'Content-Type': 'application/json',
           'Access-Control-Allow-Origin': '*'
         });
-        res.end(JSON.stringify({ ok: true, ...this.getConnectionInfo() }));
+        res.end(
+          JSON.stringify({
+            ok: true,
+            credits: Protocol.DEVELOPER_CREDITS,
+            ...this.getConnectionInfo()
+          })
+        );
         return;
       }
 
-      if (req.url === '/shared/protocol.js') {
+      if (pathname === '/api/media') {
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Access-Control-Allow-Origin': '*'
+        });
+        res.end(JSON.stringify({ items: this._listMediaItems() }));
+        return;
+      }
+
+      if (pathname.startsWith('/api/media/download/')) {
+        const fname = pathname.slice('/api/media/download/'.length);
+        const dl = urlObj.searchParams.get('dl') !== '0';
+        this._serveMediaDownload(req, res, fname, dl);
+        return;
+      }
+
+      if (pathname === '/shared/protocol.js') {
         try {
           const protoPath = path.resolve(__dirname, '../../../shared/protocol.js');
           const fallbackPath = path.resolve(process.resourcesPath || __dirname, 'shared/protocol.js');
@@ -173,14 +293,31 @@ class WifiStudioServer extends EventEmitter {
             : fs.readFileSync(fallbackPath, 'utf8');
           res.writeHead(200, { 'Content-Type': 'application/javascript' });
           res.end(content);
-        } catch (err) {
+        } catch (_) {
           res.writeHead(404);
           res.end('// protocol not found');
         }
         return;
       }
 
-      if (req.url === '/' || req.url.startsWith('/companion')) {
+      if (pathname === '/assets/tsl-logo.png') {
+        const devLogo = path.resolve(__dirname, '../../assets/tsl-logo.png');
+        if (fs.existsSync(devLogo)) {
+          res.writeHead(200, { 'Content-Type': 'image/png' });
+          fs.createReadStream(devLogo).pipe(res);
+          return;
+        }
+      }
+
+      if (pathname === '/room' || pathname.startsWith('/room/')) {
+        if (fs.existsSync(this.conferenceHtmlPath)) {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(fs.readFileSync(this.conferenceHtmlPath, 'utf8'));
+          return;
+        }
+      }
+
+      if (pathname === '/' || pathname.startsWith('/companion')) {
         if (fs.existsSync(this.companionHtmlPath)) {
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
           res.end(fs.readFileSync(this.companionHtmlPath, 'utf8'));
@@ -203,7 +340,7 @@ class WifiStudioServer extends EventEmitter {
       });
     });
 
-    this.wss = new WebSocketServer({ server: this.httpServer, maxPayload: 8 * 1024 * 1024 });
+    this.wss = new WebSocketServer({ server: this.httpServer, maxPayload: 12 * 1024 * 1024 });
     this.wss.on('connection', (ws, req) => this._handleWsConnection(ws, req));
 
     await this._startUdpDiscovery();
@@ -212,7 +349,7 @@ class WifiStudioServer extends EventEmitter {
   }
 
   async _startUdpDiscovery() {
-    if (this.udpPort === 0) return; // Allow disabling UDP in specific tests if needed
+    if (this.udpPort === 0) return;
     this.udpSocket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
 
     this.udpSocket.on('message', (msg, rinfo) => {
@@ -222,7 +359,7 @@ class WifiStudioServer extends EventEmitter {
         const reply = Buffer.from(
           JSON.stringify({
             app: 'FrameLink',
-            v: 1,
+            v: 2,
             host: info.hostName,
             ip: info.ip,
             ips: info.allIps,
@@ -252,11 +389,13 @@ class WifiStudioServer extends EventEmitter {
     this.clients.add(ws);
     const clientIp = req.socket?.remoteAddress || 'unknown';
     let isPhone = false;
+    let joinedPeerId = null;
 
     ws.send(
       JSON.stringify({
         type: 'welcome',
         hostName: this.hostName,
+        credits: Protocol.DEVELOPER_CREDITS,
         state: this.state
       })
     );
@@ -270,6 +409,8 @@ class WifiStudioServer extends EventEmitter {
             this.emit('phone-video-frame', packet.payload, packet.timestamp);
           } else if (packet.type === Protocol.BIN_PHONE_AUDIO) {
             this.emit('phone-audio-chunk', packet.payload, packet.timestamp);
+          } else if (packet.type === Protocol.BIN_PHONE_SCREEN) {
+            this.emit('phone-screen-frame', packet.payload, packet.timestamp);
           }
         } catch (err) {
           this.emit('warning', `Malformed binary frame: ${err.message}`);
@@ -314,6 +455,8 @@ class WifiStudioServer extends EventEmitter {
                 resolution: msg.resolution || this.state.phone.resolution,
                 targetFps: msg.targetFps || this.state.phone.targetFps,
                 torch: msg.torch !== undefined ? Boolean(msg.torch) : this.state.phone.torch,
+                screenCasting:
+                  msg.screenCasting !== undefined ? Boolean(msg.screenCasting) : this.state.phone.screenCasting,
                 latencyMs: typeof msg.latencyMs === 'number' ? msg.latencyMs : this.state.phone.latencyMs
               }
             },
@@ -356,6 +499,85 @@ class WifiStudioServer extends EventEmitter {
           break;
         }
 
+        // --- Video Conference WebRTC Signaling ---
+        case 'rtc_join': {
+          const roomId = String(msg.roomId || 'tsl-studio').slice(0, 48);
+          const peerId = String(msg.peerId || `peer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+          joinedPeerId = peerId;
+          const peerInfo = {
+            ws,
+            peerId,
+            roomId,
+            name: String(msg.name || 'Guest').slice(0, 40),
+            isHost: Boolean(msg.isHost),
+            micOn: msg.micOn !== false,
+            camOn: msg.camOn !== false,
+            handRaised: false
+          };
+          this.roomPeers.set(peerId, peerInfo);
+
+          const peersInRoom = this._getRoomPeersList(roomId);
+          ws.send(JSON.stringify({ type: 'rtc_joined', peerId, roomId, peers: peersInRoom }));
+          this._broadcastRoom(roomId, { type: 'rtc_peer_joined', peer: this._publicPeer(peerInfo) }, peerId);
+          this.updateState({ conference: { active: true, roomId, participantCount: peersInRoom.length } }, 'system');
+          break;
+        }
+
+        case 'rtc_signal': {
+          const targetPeer = this.roomPeers.get(msg.to);
+          if (targetPeer && targetPeer.ws.readyState === WebSocket.OPEN) {
+            targetPeer.ws.send(
+              JSON.stringify({
+                type: 'rtc_signal',
+                from: joinedPeerId,
+                signal: msg.signal
+              })
+            );
+          }
+          break;
+        }
+
+        case 'rtc_chat': {
+          const sender = this.roomPeers.get(joinedPeerId);
+          if (sender) {
+            this._broadcastRoom(sender.roomId, {
+              type: 'rtc_chat',
+              from: joinedPeerId,
+              name: sender.name,
+              text: String(msg.text || '').slice(0, 500),
+              ts: Date.now()
+            });
+          }
+          break;
+        }
+
+        case 'rtc_media_state': {
+          const peer = this.roomPeers.get(joinedPeerId);
+          if (peer) {
+            if (msg.micOn !== undefined) peer.micOn = Boolean(msg.micOn);
+            if (msg.camOn !== undefined) peer.camOn = Boolean(msg.camOn);
+            if (msg.handRaised !== undefined) peer.handRaised = Boolean(msg.handRaised);
+            this._broadcastRoom(peer.roomId, { type: 'rtc_peer_updated', peer: this._publicPeer(peer) });
+          }
+          break;
+        }
+
+        case 'rtc_host_action': {
+          const actor = this.roomPeers.get(joinedPeerId);
+          if (actor && actor.isHost) {
+            if (msg.action === 'mute_all') {
+              this._broadcastRoom(actor.roomId, { type: 'rtc_force_mute' }, joinedPeerId);
+            } else if (msg.action === 'kick' && msg.targetId) {
+              const target = this.roomPeers.get(msg.targetId);
+              if (target && target.ws.readyState === WebSocket.OPEN) {
+                target.ws.send(JSON.stringify({ type: 'rtc_kicked' }));
+                target.ws.close();
+              }
+            }
+          }
+          break;
+        }
+
         default:
           break;
       }
@@ -363,17 +585,55 @@ class WifiStudioServer extends EventEmitter {
 
     ws.on('close', () => {
       this.clients.delete(ws);
+      if (joinedPeerId && this.roomPeers.has(joinedPeerId)) {
+        const left = this.roomPeers.get(joinedPeerId);
+        this.roomPeers.delete(joinedPeerId);
+        this._broadcastRoom(left.roomId, { type: 'rtc_peer_left', peerId: joinedPeerId });
+        const remaining = this._getRoomPeersList(left.roomId);
+        this.updateState(
+          { conference: { active: remaining.length > 0, participantCount: remaining.length } },
+          'system'
+        );
+      }
       if (isPhone) {
         this.phoneClients.delete(ws);
         if (this.phoneClients.size === 0) {
           this.updateState(
-            { phone: { connected: false, deviceName: '', latencyMs: 0 } },
+            { phone: { connected: false, deviceName: '', latencyMs: 0, screenCasting: false } },
             'system'
           );
           this.emit('phone-disconnected');
         }
       }
     });
+  }
+
+  _publicPeer(p) {
+    return {
+      peerId: p.peerId,
+      name: p.name,
+      isHost: p.isHost,
+      micOn: p.micOn,
+      camOn: p.camOn,
+      handRaised: p.handRaised
+    };
+  }
+
+  _getRoomPeersList(roomId) {
+    const out = [];
+    for (const p of this.roomPeers.values()) {
+      if (p.roomId === roomId) out.push(this._publicPeer(p));
+    }
+    return out;
+  }
+
+  _broadcastRoom(roomId, payload, excludePeerId = null) {
+    const raw = JSON.stringify(payload);
+    for (const p of this.roomPeers.values()) {
+      if (p.roomId === roomId && p.peerId !== excludePeerId && p.ws.readyState === WebSocket.OPEN) {
+        p.ws.send(raw);
+      }
+    }
   }
 
   sendPhoneCommand(command, payload = {}) {
@@ -394,6 +654,7 @@ class WifiStudioServer extends EventEmitter {
     }
     this.clients.clear();
     this.phoneClients.clear();
+    this.roomPeers.clear();
 
     if (this.wss) {
       await new Promise((resolve) => this.wss.close(() => resolve()));

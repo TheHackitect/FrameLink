@@ -15,6 +15,9 @@ class StudioAudioMixer {
     this.micSource = null;
     this.phoneNextPlayTime = 0;
 
+    this.onDesktopPcm16 = null;
+    this.tapNode = null;
+
     this.stateAudio = {
       systemEnabled: true,
       systemVolume: 0.85,
@@ -55,6 +58,25 @@ class StudioAudioMixer {
     this.phoneGain.connect(this.phoneAnalyser);
     this.phoneAnalyser.connect(masterComp);
 
+    // Optional tap of Desktop System Audio for Desktop->Phone casting (downsampled 48kHz -> 16kHz PCM16)
+    this.tapNode = this.ctx.createScriptProcessor(2048, 1, 1);
+    const silentSink = this.ctx.createGain();
+    silentSink.gain.value = 0;
+    this.sysAnalyser.connect(this.tapNode);
+    this.tapNode.connect(silentSink);
+    silentSink.connect(this.ctx.destination);
+    this.tapNode.onaudioprocess = (ev) => {
+      if (!this.onDesktopPcm16) return;
+      const input = ev.inputBuffer.getChannelData(0);
+      const outLen = Math.floor(input.length / 3);
+      const out = new Int16Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        const s = Math.max(-1, Math.min(1, input[i * 3]));
+        out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      }
+      this.onDesktopPcm16(new Uint8Array(out.buffer));
+    };
+
     this.applySettings(this.stateAudio);
   }
 
@@ -90,10 +112,6 @@ class StudioAudioMixer {
     }
   }
 
-  /**
-   * Plays incoming 16-bit signed PCM mono audio from the Wi-Fi phone mic
-   * into the mixed AudioContext stream with jitter buffering.
-   */
   pushPhonePcm16(uint8Buffer, sampleRate = 16000) {
     this.init();
     if (!this.stateAudio.phoneEnabled) return;

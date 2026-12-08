@@ -16,7 +16,7 @@ const fs = require('fs');
 const os = require('os');
 
 const { WifiStudioServer } = require('./wifi-server');
-const { checkFfmpegAvailable, exportRecording } = require('./ffmpeg-service');
+const { checkFfmpegAvailable, exportRecording, LiveRtmpStreamer } = require('./ffmpeg-service');
 
 let Protocol;
 try {
@@ -27,8 +27,11 @@ try {
 
 let mainWindow = null;
 let regionWindow = null;
+let projectorWindow = null;
+let conferenceWindow = null;
 let tray = null;
 let wifiServer = null;
+let rtmpStreamer = new LiveRtmpStreamer();
 let cursorInterval = null;
 let outputDir = path.join(app.getPath('videos') || os.homedir(), 'FrameLink');
 let ffmpegInfo = { available: false, path: 'ffmpeg', version: null };
@@ -42,8 +45,8 @@ function ensureOutputDir() {
 function createMainWindow() {
   const iconPath = path.resolve(__dirname, '../../assets/icon.png');
   mainWindow = new BrowserWindow({
-    width: 1420,
-    height: 880,
+    width: 1460,
+    height: 900,
     minWidth: 1120,
     minHeight: 720,
     frame: false,
@@ -62,6 +65,69 @@ function createMainWindow() {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+    if (projectorWindow && !projectorWindow.isDestroyed()) projectorWindow.close();
+    if (conferenceWindow && !conferenceWindow.isDestroyed()) conferenceWindow.close();
+  });
+}
+
+function openProjectorWindow(targetDisplayId) {
+  if (projectorWindow && !projectorWindow.isDestroyed()) {
+    projectorWindow.focus();
+    return true;
+  }
+  const displays = screen.getAllDisplays();
+  const display =
+    displays.find((d) => String(d.id) === String(targetDisplayId)) ||
+    displays.find((d) => d.id !== screen.getPrimaryDisplay().id) ||
+    screen.getPrimaryDisplay();
+
+  projectorWindow = new BrowserWindow({
+    x: display.bounds.x,
+    y: display.bounds.y,
+    width: display.bounds.width,
+    height: display.bounds.height,
+    fullscreen: true,
+    frame: false,
+    backgroundColor: '#000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      backgroundThrottling: false
+    }
+  });
+
+  projectorWindow.loadFile(path.resolve(__dirname, '../renderer/projector.html'));
+  wifiServer?.updateState({ projector: { active: true, displayId: String(display.id) } }, 'desktop');
+
+  projectorWindow.on('closed', () => {
+    projectorWindow = null;
+    wifiServer?.updateState({ projector: { active: false } }, 'desktop');
+  });
+  return true;
+}
+
+function openConferenceWindow(roomId) {
+  if (conferenceWindow && !conferenceWindow.isDestroyed()) {
+    conferenceWindow.focus();
+    return;
+  }
+  const info = wifiServer.getConnectionInfo();
+  const url = `http://127.0.0.1:${info.port}/room?id=${encodeURIComponent(roomId || 'tsl-studio')}&host=1`;
+  conferenceWindow = new BrowserWindow({
+    width: 1180,
+    height: 760,
+    backgroundColor: '#090C12',
+    title: 'TSL FrameLink Video Conference',
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+  conferenceWindow.loadURL(url);
+  conferenceWindow.on('closed', () => {
+    conferenceWindow = null;
   });
 }
 
@@ -70,7 +136,7 @@ function createTray() {
   if (!fs.existsSync(iconPath)) return;
   const img = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
   tray = new Tray(img);
-  tray.setToolTip('FrameLink Studio');
+  tray.setToolTip('FrameLink Studio — TheHackitect Solutions Limited');
   const menu = Menu.buildFromTemplate([
     { label: 'Show FrameLink Studio', click: () => mainWindow?.show() },
     {
@@ -221,6 +287,12 @@ function listSavedMedia() {
     .sort((a, b) => b.createdAt - a.createdAt);
 }
 
+function getTslLogoDataUrl() {
+  const p = path.resolve(__dirname, '../../assets/tsl-logo.png');
+  if (!fs.existsSync(p)) return '';
+  return 'data:image/png;base64,' + fs.readFileSync(p).toString('base64');
+}
+
 function setupIpc() {
   ipcMain.handle('win:minimize', () => mainWindow?.minimize());
   ipcMain.handle('win:maximize', () => {
@@ -241,11 +313,21 @@ function setupIpc() {
       ffmpeg: ffmpegInfo,
       platform: process.platform,
       version: app.getVersion(),
+      credits: Protocol.DEVELOPER_CREDITS,
+      tslLogoDataUrl: getTslLogoDataUrl(),
       presets: Protocol.QUALITY_PRESETS
     };
   });
 
   ipcMain.handle('capture:list-sources', () => listCaptureSources());
+  ipcMain.handle('capture:list-displays', () =>
+    screen.getAllDisplays().map((d, idx) => ({
+      id: String(d.id),
+      label: `Display ${idx + 1} (${d.bounds.width}×${d.bounds.height})`,
+      bounds: d.bounds,
+      primary: d.id === screen.getPrimaryDisplay().id
+    }))
+  );
   ipcMain.handle('capture:open-region-picker', (_, displayId) => {
     openRegionPickerWindow(displayId);
   });
@@ -253,15 +335,7 @@ function setupIpc() {
   ipcMain.on('region-picker:confirm', (_, region) => {
     if (regionWindow && !regionWindow.isDestroyed()) regionWindow.close();
     if (wifiServer && region) {
-      wifiServer.updateState(
-        {
-          recording: {
-            captureMode: 'region',
-            region
-          }
-        },
-        'desktop'
-      );
+      wifiServer.updateState({ recording: { captureMode: 'region', region } }, 'desktop');
       mainWindow?.webContents.send('capture:region-selected', region);
     }
   });
@@ -270,9 +344,7 @@ function setupIpc() {
     if (regionWindow && !regionWindow.isDestroyed()) regionWindow.close();
   });
 
-  ipcMain.handle('state:update', (_, patch) => {
-    return wifiServer.updateState(patch, 'desktop');
-  });
+  ipcMain.handle('state:update', (_, patch) => wifiServer.updateState(patch, 'desktop'));
 
   ipcMain.handle('wifi:get-qr', () => wifiServer.getPairingQrDataUrl());
   ipcMain.handle('wifi:set-ip', (_, ip) => {
@@ -290,6 +362,47 @@ function setupIpc() {
     }
   });
 
+  ipcMain.on('wifi:desktop-audio', (_, uint8Array) => {
+    if (wifiServer && uint8Array) {
+      wifiServer.broadcastDesktopAudio(Buffer.from(uint8Array));
+    }
+  });
+
+  // Live RTMP Streaming
+  ipcMain.handle('stream:start', (_, options) => {
+    if (!ffmpegInfo.available) {
+      throw new Error('FFmpeg is required for RTMP Live Streaming.');
+    }
+    rtmpStreamer.start(options);
+    wifiServer.updateState({ stream: { live: true, startedAt: Date.now() } }, 'desktop');
+    return true;
+  });
+  ipcMain.on('stream:chunk', (_, arrayBuffer) => {
+    rtmpStreamer.writeChunk(arrayBuffer);
+  });
+  ipcMain.handle('stream:stop', () => {
+    rtmpStreamer.stop();
+    wifiServer.updateState({ stream: { live: false, startedAt: 0 } }, 'desktop');
+    return true;
+  });
+
+  // Projector & Video Conference
+  ipcMain.handle('projector:open', (_, displayId) => openProjectorWindow(displayId));
+  ipcMain.handle('projector:close', () => {
+    if (projectorWindow && !projectorWindow.isDestroyed()) projectorWindow.close();
+    return true;
+  });
+  ipcMain.on('projector:frame', (_, uint8Array) => {
+    if (projectorWindow && !projectorWindow.isDestroyed() && uint8Array) {
+      projectorWindow.webContents.send('projector:render-frame', uint8Array);
+    }
+  });
+  ipcMain.handle('conference:open', (_, roomId) => {
+    openConferenceWindow(roomId);
+    return wifiServer.getConnectionInfo().conferenceUrl;
+  });
+
+  // Media Library
   ipcMain.handle('media:choose-folder', async () => {
     const res = await dialog.showOpenDialog(mainWindow, {
       title: 'Choose FrameLink Recordings Folder',
@@ -299,6 +412,7 @@ function setupIpc() {
     if (!res.canceled && res.filePaths.length > 0) {
       outputDir = res.filePaths[0];
       ensureOutputDir();
+      wifiServer.notifyMediaUpdated();
     }
     return outputDir;
   });
@@ -317,6 +431,7 @@ function setupIpc() {
 
   ipcMain.handle('media:delete', (_, filePath) => {
     if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    wifiServer.notifyMediaUpdated();
     return true;
   });
 
@@ -326,6 +441,7 @@ function setupIpc() {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const outPath = path.join(outputDir, `FrameLink-Snap-${stamp}.png`);
     fs.writeFileSync(outPath, Buffer.from(base64, 'base64'));
+    wifiServer.notifyMediaUpdated();
     return { path: outPath, name: path.basename(outPath) };
   });
 
@@ -337,7 +453,6 @@ function setupIpc() {
     const rawPath = path.join(outputDir, `FrameLink-${stamp}.${mimeExt}`);
     fs.writeFileSync(rawPath, Buffer.from(arrayBuffer));
 
-    // If user chose mp4/mkv/gif and FFmpeg is available, transcode/remux cleanly
     if (ffmpegInfo.available && targetFormat !== mimeExt) {
       const finalPath = path.join(outputDir, `FrameLink-${stamp}.${targetFormat}`);
       try {
@@ -348,10 +463,10 @@ function setupIpc() {
           fps: options.fps || 30,
           videoBitrateMbps: options.videoBitrateMbps || 12
         });
-        // Remove intermediate raw capture if final succeeded
         if (finalPath !== rawPath && fs.existsSync(rawPath)) {
           fs.unlinkSync(rawPath);
         }
+        wifiServer.notifyMediaUpdated();
         return {
           path: finalPath,
           name: path.basename(finalPath),
@@ -359,6 +474,7 @@ function setupIpc() {
           transcoded: true
         };
       } catch (err) {
+        wifiServer.notifyMediaUpdated();
         return {
           path: rawPath,
           name: path.basename(rawPath),
@@ -369,6 +485,7 @@ function setupIpc() {
       }
     }
 
+    wifiServer.notifyMediaUpdated();
     return {
       path: rawPath,
       name: path.basename(rawPath),
@@ -384,7 +501,7 @@ function setupIpc() {
     const ext = options.format || 'mp4';
     const base = path.basename(filePath, path.extname(filePath));
     const outPath = path.join(outputDir, `${base}-export-${Date.now()}.${ext}`);
-    return exportRecording({
+    const res = await exportRecording({
       inputPath: filePath,
       outputPath: outPath,
       format: ext,
@@ -393,6 +510,8 @@ function setupIpc() {
       trimStartSec: options.trimStartSec ?? null,
       trimEndSec: options.trimEndSec ?? null
     });
+    wifiServer.notifyMediaUpdated();
+    return res;
   });
 }
 
@@ -400,8 +519,17 @@ app.whenReady().then(async () => {
   ensureOutputDir();
   ffmpegInfo = await checkFfmpegAvailable();
 
-  wifiServer = new WifiStudioServer();
+  wifiServer = new WifiStudioServer({ getOutputDir: () => outputDir });
   await wifiServer.start();
+
+  rtmpStreamer.on('error', (err) => {
+    wifiServer.updateState({ stream: { live: false, startedAt: 0 } }, 'system');
+    mainWindow?.webContents.send('stream:status', { live: false, error: err.message });
+  });
+  rtmpStreamer.on('stopped', () => {
+    wifiServer.updateState({ stream: { live: false, startedAt: 0 } }, 'system');
+    mainWindow?.webContents.send('stream:status', { live: false });
+  });
 
   wifiServer.on('state-changed', (state, source) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -411,6 +539,11 @@ app.whenReady().then(async () => {
   wifiServer.on('phone-video-frame', (payload, ts) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('wifi:phone-video', payload, ts);
+    }
+  });
+  wifiServer.on('phone-screen-frame', (payload, ts) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('wifi:phone-screen', payload, ts);
     }
   });
   wifiServer.on('phone-audio-chunk', (payload, ts) => {
@@ -437,6 +570,7 @@ app.whenReady().then(async () => {
 
 app.on('will-quit', async () => {
   globalShortcut.unregisterAll();
+  rtmpStreamer.stop();
   if (cursorInterval) clearInterval(cursorInterval);
   if (wifiServer) await wifiServer.stop();
 });
