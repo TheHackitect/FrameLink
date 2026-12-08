@@ -54,43 +54,62 @@
 
   // --- Initialization ---
   async function init() {
-    const initial = await api.getInitialData();
-    state = initial.state;
-    updateWifiUI(initial.wifi);
-    document.getElementById('outputDirText').textContent = initial.outputDir;
+    try {
+      const initial = await api.getInitialData();
+      state = initial.state;
+      updateWifiUI(initial.wifi);
+      document.getElementById('outputDirText').textContent = initial.outputDir;
 
-    const ffBadge = document.getElementById('ffmpegBadge');
-    if (initial.ffmpeg?.available) {
-      ffBadge.textContent = 'FFmpeg: Ready';
-      ffBadge.classList.add('connected');
-    } else {
-      ffBadge.textContent = 'FFmpeg: Native Mode';
+      const ffBadge = document.getElementById('ffmpegBadge');
+      if (initial.ffmpeg?.available) {
+        ffBadge.textContent = 'FFmpeg: Ready';
+        ffBadge.classList.add('connected');
+      } else {
+        ffBadge.textContent = 'FFmpeg: Native Mode';
+      }
+
+      compositor.setScreenVideo(screenVideo);
+      compositor.setLocalCamVideo(localCamVideo);
+      compositor.onPreviewFrame = (uint8) => api.sendDesktopPreviewFrame(uint8);
+      compositor.start();
+
+      renderStateToUI();
+
+      // Run hardware capture & device enumeration without blocking UI controls
+      refreshSources().catch(() => {});
+      populateMediaDevices().catch(() => {});
+      attachMic(state.audio.micDeviceId).catch(() => {});
+
+      setInterval(() => {
+        const vu = mixer.getVuLevels();
+        document.getElementById('vuSys').style.width = vu.sys + '%';
+        document.getElementById('vuMic').style.width = vu.mic + '%';
+        document.getElementById('vuPhone').style.width = vu.phone + '%';
+        document.getElementById('hudTelemetry').textContent =
+          `${compositor.measuredFps} FPS • ${state.phone.connected ? state.phone.latencyMs + 'ms Wi-Fi' : 'LAN Ready'}`;
+      }, 80);
+    } catch (err) {
+      console.error('Studio init error:', err);
+      showToast('Init error: ' + err.message, 5000);
     }
-
-    compositor.setScreenVideo(screenVideo);
-    compositor.setLocalCamVideo(localCamVideo);
-    compositor.onPreviewFrame = (uint8) => api.sendDesktopPreviewFrame(uint8);
-    compositor.start();
-
-    await refreshSources();
-    await populateMediaDevices();
-    await attachMic(state.audio.micDeviceId);
-    renderStateToUI();
-
-    setInterval(() => {
-      const vu = mixer.getVuLevels();
-      document.getElementById('vuSys').style.width = vu.sys + '%';
-      document.getElementById('vuMic').style.width = vu.mic + '%';
-      document.getElementById('vuPhone').style.width = vu.phone + '%';
-      document.getElementById('hudTelemetry').textContent =
-        `${compositor.measuredFps} FPS • ${state.phone.connected ? state.phone.latencyMs + 'ms Wi-Fi' : 'LAN Ready'}`;
-    }, 80);
   }
 
   function updateWifiUI(wifi) {
     if (!wifi) return;
     document.getElementById('qrImg').src = wifi.qrDataUrl;
     document.getElementById('wifiAddrTag').textContent = `${wifi.ip}:${wifi.port}`;
+    const ipSel = document.getElementById('ipSelect');
+    if (wifi.interfaces && wifi.interfaces.length > 1) {
+      ipSel.style.display = 'block';
+      ipSel.innerHTML = wifi.interfaces
+        .map(
+          (i) =>
+            `<option value="${i.address}" ${i.address === wifi.ip ? 'selected' : ''}>${escapeHtml(i.iface)}: ${i.address}</option>`
+        )
+        .join('');
+    } else {
+      ipSel.style.display = 'none';
+    }
   }
 
   async function refreshSources() {
@@ -612,6 +631,9 @@
 
   // Phone & Camera bindings
   document.getElementById('refreshQrBtn').onclick = async () => updateWifiUI(await api.getQrPairingInfo());
+  document.getElementById('ipSelect').onchange = async (e) => {
+    updateWifiUI(await api.setPreferredIp(e.target.value));
+  };
   document.getElementById('flipPhoneLensBtn').onclick = () => api.sendPhoneCommand('switch_lens');
   document.getElementById('toggleTorchBtn').onclick = () => api.sendPhoneCommand('toggle_torch');
   document.getElementById('camEnabled').onchange = (e) => patchState({ camera: { enabled: e.target.checked } });

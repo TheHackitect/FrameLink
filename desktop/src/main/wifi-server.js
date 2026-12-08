@@ -18,20 +18,30 @@ try {
 function getLocalIPv4Addresses() {
   const nets = os.networkInterfaces();
   const candidates = [];
+  const virtualRe = /vethernet|virtualbox|vbox|vmware|wsl|hyper-v|docker|tailscale|zerotier|hamachi|loopback|tap|tun/i;
+  const wifiRe = /wi-fi|wifi|wlan|wireless/i;
+  const wiredRe = /ethernet|eth|en0|en1/i;
+
   for (const name of Object.keys(nets)) {
     for (const net of nets[name] || []) {
       const familyV4 = net.family === 'IPv4' || net.family === 4;
       if (familyV4 && !net.internal) {
-        // Prioritize typical LAN subnets (192.168.x.x, 10.x.x.x, 172.16-31.x.x)
-        const isLan =
-          net.address.startsWith('192.168.') ||
-          net.address.startsWith('10.') ||
-          /^172\.(1[6-9]|2\d|3[0-1])\./.test(net.address);
-        candidates.push({ iface: name, address: net.address, isLan });
+        let score = 0;
+        if (net.address.startsWith('192.168.') || net.address.startsWith('10.') || /^172\.(1[6-9]|2\d|3[0-1])\./.test(net.address)) {
+          score += 30;
+        }
+        if (wifiRe.test(name)) score += 60;
+        else if (wiredRe.test(name)) score += 40;
+
+        // Strongly deprioritize virtual adapters (e.g., VirtualBox 192.168.56.x, WSL, Hyper-V)
+        if (virtualRe.test(name) || net.address.startsWith('192.168.56.') || net.address.startsWith('169.254.')) {
+          score -= 120;
+        }
+        candidates.push({ iface: name, address: net.address, score });
       }
     }
   }
-  candidates.sort((a, b) => Number(b.isLan) - Number(a.isLan));
+  candidates.sort((a, b) => b.score - a.score);
   return candidates;
 }
 
@@ -52,15 +62,23 @@ class WifiStudioServer extends EventEmitter {
     this.phoneClients = new Set();
     this.started = false;
     this.lastPreviewBroadcast = 0;
+    this.preferredIp = null;
+  }
+
+  setPreferredIp(ip) {
+    this.preferredIp = ip || null;
   }
 
   getConnectionInfo() {
     const addrs = getLocalIPv4Addresses();
-    const primaryIp = addrs.length > 0 ? addrs[0].address : '127.0.0.1';
+    const chosen =
+      (this.preferredIp && addrs.find((a) => a.address === this.preferredIp)) || addrs[0];
+    const primaryIp = chosen ? chosen.address : '127.0.0.1';
     const actualPort = this.httpServer ? this.httpServer.address().port : this.wsPort;
     return {
       hostName: this.hostName,
       ip: primaryIp,
+      interfaces: addrs,
       allIps: addrs.map((a) => a.address),
       port: actualPort,
       wsUrl: `ws://${primaryIp}:${actualPort}`,

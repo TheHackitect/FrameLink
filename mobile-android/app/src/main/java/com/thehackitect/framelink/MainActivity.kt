@@ -67,12 +67,25 @@ class MainActivity : AppCompatActivity(), WifiClientManager.Listener {
             val payload = res.data?.getStringExtra("qr_payload") ?: return@registerForActivityResult
             try {
                 val json = JSONObject(payload)
-                val ip = json.optString("ip")
+                val primaryIp = json.optString("ip")
                 val port = json.optInt("port", FrameLinkProtocol.WS_SERVER_PORT)
-                if (ip.isNotEmpty()) {
-                    binding.etManualIp.setText(ip)
-                    binding.etManualPort.setText(port.toString())
-                    connectToHost(ip, port)
+                val candidateIps = mutableListOf<String>()
+                json.optJSONArray("ips")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optString(i)
+                        if (item.isNotBlank()) candidateIps.add(item)
+                    }
+                }
+                if (primaryIp.isNotBlank() && !candidateIps.contains(primaryIp)) {
+                    candidateIps.add(0, primaryIp)
+                }
+                if (candidateIps.isNotEmpty()) {
+                    binding.tvConnectionStatus.text = "Probing Wi-Fi host..."
+                    wifiClient.connectBestReachable(candidateIps, port) { chosen ->
+                        binding.etManualIp.setText(chosen)
+                        binding.etManualPort.setText(port.toString())
+                        binding.tvConnectionStatus.text = "Connecting to $chosen:$port..."
+                    }
                 }
             } catch (_: Exception) {
                 Toast.makeText(this, "Invalid FrameLink QR code", Toast.LENGTH_SHORT).show()

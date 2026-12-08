@@ -53,6 +53,7 @@ function createMainWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: false,
       backgroundThrottling: false
     }
   });
@@ -155,7 +156,8 @@ function openRegionPickerWindow(targetDisplayId) {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      sandbox: false
     }
   });
 
@@ -273,6 +275,10 @@ function setupIpc() {
   });
 
   ipcMain.handle('wifi:get-qr', () => wifiServer.getPairingQrDataUrl());
+  ipcMain.handle('wifi:set-ip', (_, ip) => {
+    wifiServer.setPreferredIp(ip);
+    return wifiServer.getPairingQrDataUrl();
+  });
   ipcMain.handle('wifi:phone-command', (_, command, payload) => {
     wifiServer.sendPhoneCommand(command, payload);
     return true;

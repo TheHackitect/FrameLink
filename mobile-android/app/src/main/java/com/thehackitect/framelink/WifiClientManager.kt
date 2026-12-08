@@ -13,6 +13,7 @@ import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.util.concurrent.TimeUnit
 
 data class DiscoveredHost(
@@ -56,13 +57,27 @@ class WifiClientManager(
                 socket.broadcast = true
                 socket.soTimeout = 1200
                 val payload = FrameLinkProtocol.DISCOVERY_MAGIC.toByteArray(Charsets.UTF_8)
-                val packet = DatagramPacket(
-                    payload,
-                    payload.size,
-                    InetAddress.getByName("255.255.255.255"),
-                    FrameLinkProtocol.UDP_DISCOVERY_PORT
-                )
-                socket.send(packet)
+
+                // Send to global broadcast AND all active interface subnet broadcasts (crucial for phone hotspot)
+                val targets = linkedSetOf(InetAddress.getByName("255.255.255.255"))
+                try {
+                    val ifaces = NetworkInterface.getNetworkInterfaces()
+                    while (ifaces.hasMoreElements()) {
+                        val iface = ifaces.nextElement()
+                        if (!iface.isUp || iface.isLoopback) continue
+                        for (addr in iface.interfaceAddresses) {
+                            addr.broadcast?.let { targets.add(it) }
+                        }
+                    }
+                } catch (_: Exception) {}
+
+                for (target in targets) {
+                    try {
+                        socket.send(
+                            DatagramPacket(payload, payload.size, target, FrameLinkProtocol.UDP_DISCOVERY_PORT)
+                        )
+                    } catch (_: Exception) {}
+                }
 
                 val buf = ByteArray(2048)
                 val endAt = System.currentTimeMillis() + 1400
@@ -87,6 +102,40 @@ class WifiClientManager(
                 socket?.close()
             }
             mainHandler.post { listener.onHostsDiscovered(found.values.toList()) }
+        }
+    }
+
+    fun connectBestReachable(ips: List<String>, port: Int, onChosen: (String) -> Unit = {}) {
+        val uniqueIps = ips.filter { it.isNotBlank() }.distinct()
+        if (uniqueIps.isEmpty()) return
+        if (uniqueIps.size == 1) {
+            onChosen(uniqueIps.first())
+            connect(uniqueIps.first(), port)
+            return
+        }
+        CoroutineScope(Dispatchers.IO).launch {
+            val probeClient = OkHttpClient.Builder()
+                .connectTimeout(1500, TimeUnit.MILLISECONDS)
+                .readTimeout(1500, TimeUnit.MILLISECONDS)
+                .build()
+            var winner: String? = null
+            for (candidate in uniqueIps) {
+                try {
+                    val req = Request.Builder().url("http://$candidate:$port/health").build()
+                    probeClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            winner = candidate
+                        }
+                    }
+                    if (winner != null) break
+                } catch (_: Exception) {
+                }
+            }
+            val chosen = winner ?: uniqueIps.first()
+            mainHandler.post {
+                onChosen(chosen)
+                connect(chosen, port)
+            }
         }
     }
 

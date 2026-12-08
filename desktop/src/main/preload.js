@@ -1,12 +1,10 @@
 const { contextBridge, ipcRenderer } = require('electron');
 const path = require('path');
+const fs = require('fs');
 
-let Protocol;
-try {
-  Protocol = require(path.resolve(__dirname, '../../../shared/protocol.js'));
-} catch (_) {
-  Protocol = require(path.resolve(process.resourcesPath || __dirname, 'shared/protocol.js'));
-}
+const devProtocolPath = path.resolve(__dirname, '../../../shared/protocol.js');
+const prodProtocolPath = path.resolve(process.resourcesPath || __dirname, 'shared/protocol.js');
+const Protocol = require(fs.existsSync(devProtocolPath) ? devProtocolPath : prodProtocolPath);
 
 contextBridge.exposeInMainWorld('FrameLinkProtocol', Protocol);
 
@@ -26,6 +24,7 @@ contextBridge.exposeInMainWorld('frameLinkAPI', {
   getInitialData: () => ipcRenderer.invoke('app:get-initial-data'),
   updateState: (patch) => ipcRenderer.invoke('state:update', patch),
   getQrPairingInfo: () => ipcRenderer.invoke('wifi:get-qr'),
+  setPreferredIp: (ip) => ipcRenderer.invoke('wifi:set-ip', ip),
   sendPhoneCommand: (command, payload) => ipcRenderer.invoke('wifi:phone-command', command, payload),
   sendDesktopPreviewFrame: (uint8Array) => ipcRenderer.send('wifi:desktop-preview', uint8Array),
 

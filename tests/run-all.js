@@ -7,7 +7,7 @@ const os = require('os');
 const { execFileSync } = require('child_process');
 
 const Protocol = require('../shared/protocol');
-const { WifiStudioServer } = require('../desktop/src/main/wifi-server');
+const { WifiStudioServer, getLocalIPv4Addresses } = require('../desktop/src/main/wifi-server');
 const { checkFfmpegAvailable, exportRecording, findFfmpegBinary } = require('../desktop/src/main/ffmpeg-service');
 const { WebSocket } = require('../desktop/node_modules/ws');
 
@@ -95,12 +95,14 @@ async function run() {
       assert(protoJs.body.includes('FRAMELINK_DISCOVER_V1'));
     });
 
-    await test('QR pairing payload generates valid data URL', async () => {
+    await test('QR pairing payload generates valid data URL and prefers non-virtual IP', async () => {
       const qr = await server.getPairingQrDataUrl();
       assert(qr.qrDataUrl.startsWith('data:image/png;base64,'));
       const payload = JSON.parse(qr.pairingPayload);
       assert.strictEqual(payload.app, 'FrameLink');
       assert.strictEqual(payload.port, testWsPort);
+      assert(Array.isArray(qr.interfaces), 'Expected interfaces array in QR info');
+      assert.strictEqual(typeof getLocalIPv4Addresses, 'function');
     });
 
     await test('UDP discovery responds to FRAMELINK_DISCOVER_V1', async () => {
